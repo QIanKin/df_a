@@ -1,0 +1,12 @@
+{
+  "name": "open",
+  "pieces": 24,
+  "side_length": 2.0,
+  "height": 1.0,
+  "radius": 0.25,
+  "separation": 0.7,
+  "max_velocity": 2.0,
+  "max_acceleration": 2.0,
+  "deform": false,
+  "boxes": []
+}

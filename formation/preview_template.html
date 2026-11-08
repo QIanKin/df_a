@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>三机编队轨迹回放</title>
+<style>
+body{font:16px system-ui,sans-serif;background:#f4f6fb;color:#183153;max-width:1100px;margin:24px auto;padding:0 20px}
+canvas{width:100%;background:white;border:1px solid #d9e1ef;border-radius:12px}
+button{padding:8px 20px;margin-right:12px}input{width:60%;vertical-align:middle}
+pre{white-space:pre-wrap;background:white;padding:16px;border-radius:10px}
+</style>
+<h1>三机编队轨迹回放</h1>
+<p>俯视图。蓝、绿、橙分别为1、2、3号机。圆圈按安全半径绘制，连线连接同一时刻的位置。</p>
+<canvas id="view" width="1100" height="440"></canvas>
+<p><button id="play">暂停</button><button id="restart">从头播放</button><input id="time" type="range" min="0" step="0.01"><span id="clock"></span></p>
+<pre id="metrics"></pre>
+<p>这是联合求解结果的时间回放。场景采用固定高度、已知完整地图、预设三角形与纵队过渡。</p>
+<script>
+const data = __FORMATION_DATA__;
+const canvas = document.getElementById('view');
+const context = canvas.getContext('2d');
+const slider = document.getElementById('time');
+const clock = document.getElementById('clock');
+const play = document.getElementById('play');
+const duration = data.frames[data.frames.length-1].time;
+const colors = ['#2563eb','#059669','#d97706'];
+let currentTime = 0;
+let playing = true;
+let lastTimestamp = null;
+slider.max = duration;
+document.getElementById('metrics').textContent = JSON.stringify(data.metrics, null, 2);
+function project(point) { return [75+(point[0]+12)*40, 220-point[1]*40]; }
+function frameAt(time) {
+    let low = 0;
+    let high = data.frames.length-1;
+    while (low < high) {
+        const middle = Math.ceil((low+high)/2);
+        if (data.frames[middle].time <= time) low = middle;
+        else high = middle-1;
+    }
+    return data.frames[low];
+}
+function paint() {
+    context.clearRect(0,0,canvas.width,canvas.height);
+    context.strokeStyle = '#e5eaf3';
+    for (let x=-12;x<=12;x++) {
+        context.beginPath();context.moveTo(...project([x,-4]));context.lineTo(...project([x,4]));context.stroke();
+    }
+    for (let y=-4;y<=4;y++) {
+        context.beginPath();context.moveTo(...project([-12,y]));context.lineTo(...project([12,y]));context.stroke();
+    }
+    context.fillStyle = '#b8c4d5';
+    for (const box of data.boxes) {
+        const [x,y] = project([box[0],box[4]]);
+        context.fillRect(x,y,(box[3]-box[0])*40,(box[4]-box[1])*40);
+    }
+    colors.forEach((color,drone) => {
+        context.strokeStyle=color;context.globalAlpha=0.3;context.lineWidth=2;context.beginPath();
+        data.frames.forEach((frame,index) => {
+            const point=project(frame.positions[drone]);
+            if(index===0)context.moveTo(...point);else context.lineTo(...point);
+        });
+        context.stroke();context.globalAlpha=1;
+    });
+    const frame = frameAt(currentTime);
+    context.strokeStyle='#465970';context.lineWidth=2;context.beginPath();
+    frame.positions.concat([frame.positions[0]]).forEach((point,index) => {
+        if(index===0)context.moveTo(...project(point));else context.lineTo(...project(point));
+    });
+    context.stroke();
+    frame.positions.forEach((point,drone) => {
+        const [x,y]=project(point);
+        context.fillStyle=colors[drone];context.beginPath();context.arc(x,y,data.radius*40,0,2*Math.PI);context.fill();
+        context.fillStyle='#183153';context.font='16px sans-serif';context.fillText(String(drone+1),x-4,y-15);
+    });
+    clock.textContent=` ${currentTime.toFixed(2)} / ${duration.toFixed(2)} s`;
+    slider.value=currentTime;
+}
+play.onclick=() => {playing=!playing;play.textContent=playing?'暂停':'播放';};
+document.getElementById('restart').onclick=() => {currentTime=0;paint();};
+slider.oninput=() => {currentTime=Number(slider.value);playing=false;play.textContent='播放';paint();};
+function tick(timestamp) {
+    if(lastTimestamp!==null && playing) currentTime=Math.min(duration,currentTime+(timestamp-lastTimestamp)/1000);
+    lastTimestamp=timestamp;
+    if(currentTime>=duration){playing=false;play.textContent='播放';}
+    paint();requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+</script>
+</html>

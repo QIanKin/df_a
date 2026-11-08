@@ -1,0 +1,34 @@
+Panels:
+  - Class: rviz/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz/Grid
+      Enabled: true
+      Name: Grid
+      Cell Size: 1
+      Plane Cell Count: 40
+    - Class: rviz/MarkerArray
+      Enabled: true
+      Name: Formation
+      Marker Topic: /formation/markers
+      Queue Size: 1
+  Enabled: true
+  Global Options:
+    Background Color: 245; 247; 250
+    Fixed Frame: world
+    Frame Rate: 30
+  Views:
+    Current:
+      Class: rviz/Orbit
+      Distance: 27
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 1
+      Pitch: 1.3
+      Yaw: 4.7
+Window Geometry:
+  Width: 1200
+  Height: 800

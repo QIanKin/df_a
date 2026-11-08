@@ -1,5 +1,9 @@
 # 非凸 A 机器真机代码仓库
 
+## 三机编队开发
+
+当前开发分支为 `codex/formation-baseline`。第一版联合优化、固定场景配置、数值验收和回放工具见 [formation/README.md](formation/README.md)。理论计划见 [docs/第一版理论计划.md](docs/第一版理论计划.md)。
+
 本仓库用于非凸 A 机器的真机飞行、定位、建图、规划和控制，也包含不连接硬件的 ROS 仿真环境。
 
 ## 目录说明

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(mocha_formation_baseline LANGUAGES CXX)
+find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+add_executable(formation_planner src/formation_planner.cpp)
+target_compile_features(formation_planner PRIVATE cxx_std_14)
+target_compile_options(formation_planner PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_include_directories(formation_planner PRIVATE ../src/diff_planner/traj_opt/include/optimizer)
+target_link_libraries(formation_planner PRIVATE Eigen3::Eigen)
