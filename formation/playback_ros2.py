@@ -77,8 +77,13 @@ def main():
     static = []
     for index, box in enumerate(config['boxes']):
         low_wall = show_altitude and box[5] < altitude_limits[1]
+        overhead = box[2] > config['height']
         color = (0.95, 0.50, 0.16) if low_wall else (0.38, 0.44, 0.52)
+        if overhead:
+            color = (0.31, 0.54, 0.72)
         wall = marker(100+index, Marker.CUBE, color)
+        if overhead:
+            wall.color.a = 0.45
         wall.pose.position = point([(box[a]+box[a+3])/2 for a in range(3)])
         wall.scale.x, wall.scale.y, wall.scale.z = [float(box[a+3]-box[a]) for a in range(3)]
         static.append(wall)
@@ -96,6 +101,12 @@ def main():
     caption = marker(11, Marker.TEXT_VIEW_FACING, (0.12, 0.20, 0.30))
     caption.pose.position = point([-5.0, 4.0, 3.0] if show_altitude else [-8.0, 4.0, 1.8])
     caption.scale.z = 0.44
+    if show_altitude:
+        xmin = min(p[0] for track in tracks for p in track)
+        xmax = max(p[0] for track in tracks for p in track)
+        if xmax-xmin > 26:
+            caption.pose.position = point([xmin+0.15*(xmax-xmin), 4.0, 3.0])
+            caption.scale.z = 0.70
     start = None
 
     def publish():

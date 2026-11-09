@@ -17,6 +17,7 @@ python3 formation/run.py --scenario narrow --check-gradient
 python3 formation/run.py --scenario slalom --check-gradient
 python3 formation/run.py --scenario low_wall --check-gradient
 python3 formation/run.py --scenario narrow_step --check-gradient
+python3 formation/run.py --scenario mixed_course --check-gradient
 ```
 
 运行目录为 `formation/results/<场景名>/`。
@@ -47,6 +48,8 @@ Python 场景工具使用标准库，可以直接使用系统 Python。ROS1 回�
 - `low_wall` 用两侧高墙夹住一面 0.85 米高的低墙。三机保持三角形，默认由三维 A* 搜索共同升降路线，越墙后降回 1 米。
 
 - `narrow_step` 的两侧高墙形成 1.4 米宽、5 米长的通道，0.85 米高的低墙横跨通道中央。编队按预设区间收拢成纵队，三维 A* 搜索共同升降路线。
+
+- `mixed_course` 的中心起终点相距 42 米，九个盒体构成错位宽门、带低墙的窄道、悬空梁和第二处宽门低墙。三维 A* 决定升降，窄道变形区间预设。
 
 在 `scenarios/*.json` 中修改盒状墙体范围、运动上限和安全尺寸。每个盒子由 `[xmin,ymin,zmin,xmax,ymax,zmax]` 表示。
 
@@ -102,7 +105,7 @@ source devel/setup.bash
 roslaunch formation_ros demo.launch scenario:=narrow
 ```
 
-支持 `scenario:=open`、`scenario:=wide`、`scenario:=narrow`、`scenario:=slalom`、`scenario:=low_wall` 和 `scenario:=narrow_step`。启动后，`formation_ros` 调用 C++ 联合求解器，将通过验收的分段多项式发给原仓库的三个 `traj_server`。三条消息使用同一开始时间。三个 `poscmd_2_odom` 节点将位置指令转换为仿真里程计，RViz 根据里程计更新机体位置。
+支持 `scenario:=open`、`scenario:=wide`、`scenario:=narrow`、`scenario:=slalom`、`scenario:=low_wall`、`scenario:=narrow_step` 和 `scenario:=mixed_course`。启动后，`formation_ros` 调用 C++ 联合求解器，将通过验收的分段多项式发给原仓库的三个 `traj_server`。三条消息使用同一开始时间。三个 `poscmd_2_odom` 节点将位置指令转换为仿真里程计，RViz 根据里程计更新机体位置。`mixed_course` 默认使用能显示全程的 RViz 视图。
 
 如需手动触发，启动时加上 `auto_start:=false`，随后在加载了同一工作区的另一个容器终端执行 `rosservice call /formation/start "{}"`。无需窗口时可以加 `rviz:=false`。
 

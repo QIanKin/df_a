@@ -1,6 +1,7 @@
 <launch>
   <arg name="scenario" default="narrow"/>
   <arg name="rviz" default="true"/>
+  <arg name="rviz_config" default="$(eval 'formation_mixed.rviz' if arg('scenario') == 'mixed_course' else 'formation.rviz')"/>
   <arg name="auto_start" default="true"/>
   <include file="$(find formation_ros)/launch/agent.launch">
     <arg name="id" value="0"/><arg name="x" value="-8.84529946162075"/><arg name="y" value="0"/>
@@ -16,7 +17,7 @@
     <param name="auto_start" value="$(arg auto_start)"/>
   </node>
   <node if="$(arg rviz)" pkg="rviz" type="rviz" name="formation_rviz"
-        args="-d $(find formation_ros)/../../formation/formation.rviz" output="screen">
+        args="-d $(find formation_ros)/../../formation/$(arg rviz_config)" output="screen">
     <env name="DISABLE_ROS1_EOL_WARNINGS" value="1"/>
   </node>
 </launch>

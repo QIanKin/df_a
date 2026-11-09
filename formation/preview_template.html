@@ -14,7 +14,7 @@ pre{white-space:pre-wrap;background:white;padding:16px;border-radius:10px}
 <canvas id="view" width="1100" height="440"></canvas>
 <p><button id="play">暂停</button><button id="restart">从头播放</button><input id="time" type="range" min="0" step="0.01"><span id="clock"></span></p>
 <pre id="metrics"></pre>
-<p>这是联合求解结果的时间回放。场景采用固定高度、已知完整地图、预设三角形与纵队过渡。</p>
+<p>这是联合求解结果的时间回放。灰色虚线框表示悬空障碍物的俯视轮廓。</p>
 <script>
 const data = __FORMATION_DATA__;
 const canvas = document.getElementById('view');
@@ -29,7 +29,12 @@ let playing = true;
 let lastTimestamp = null;
 slider.max = duration;
 document.getElementById('metrics').textContent = JSON.stringify(data.metrics, null, 2);
-function project(point) { return [75+(point[0]+12)*40, 220-point[1]*40]; }
+const [xmin,ymin,xmax,ymax] = data.extent;
+const scale = Math.min((canvas.width-70)/(xmax-xmin),(canvas.height-70)/(ymax-ymin));
+function project(point) {
+    return [canvas.width/2+(point[0]-(xmin+xmax)/2)*scale,
+            canvas.height/2-(point[1]-(ymin+ymax)/2)*scale];
+}
 function frameAt(time) {
     let low = 0;
     let high = data.frames.length-1;
@@ -43,16 +48,22 @@ function frameAt(time) {
 function paint() {
     context.clearRect(0,0,canvas.width,canvas.height);
     context.strokeStyle = '#e5eaf3';
-    for (let x=-12;x<=12;x++) {
-        context.beginPath();context.moveTo(...project([x,-4]));context.lineTo(...project([x,4]));context.stroke();
+    for (let x=Math.ceil(xmin);x<=xmax;x++) {
+        context.beginPath();context.moveTo(...project([x,ymin]));context.lineTo(...project([x,ymax]));context.stroke();
     }
-    for (let y=-4;y<=4;y++) {
-        context.beginPath();context.moveTo(...project([-12,y]));context.lineTo(...project([12,y]));context.stroke();
+    for (let y=Math.ceil(ymin);y<=ymax;y++) {
+        context.beginPath();context.moveTo(...project([xmin,y]));context.lineTo(...project([xmax,y]));context.stroke();
     }
     context.fillStyle = '#b8c4d5';
     for (const box of data.boxes) {
         const [x,y] = project([box[0],box[4]]);
-        context.fillRect(x,y,(box[3]-box[0])*40,(box[4]-box[1])*40);
+        const w=(box[3]-box[0])*scale, h=(box[4]-box[1])*scale;
+        if (box[2]>data.frames[0].positions[0][2]) {
+            context.strokeStyle='#6b7c92';context.setLineDash([5,4]);
+            context.strokeRect(x,y,w,h);context.setLineDash([]);
+        } else {
+            context.fillRect(x,y,w,h);
+        }
     }
     colors.forEach((color,drone) => {
         context.strokeStyle=color;context.globalAlpha=0.3;context.lineWidth=2;context.beginPath();
@@ -70,10 +81,10 @@ function paint() {
     context.stroke();
     frame.positions.forEach((point,drone) => {
         const [x,y]=project(point);
-        context.fillStyle=colors[drone];context.beginPath();context.arc(x,y,data.radius*40,0,2*Math.PI);context.fill();
+        context.fillStyle=colors[drone];context.beginPath();context.arc(x,y,data.radius*scale,0,2*Math.PI);context.fill();
         context.fillStyle='#183153';context.font='16px sans-serif';context.fillText(String(drone+1),x-4,y-15);
     });
-    clock.textContent=` ${currentTime.toFixed(2)} / ${duration.toFixed(2)} s`;
+    clock.textContent=` ${currentTime.toFixed(2)} / ${duration.toFixed(2)} s · 高度 ${frame.positions[0][2].toFixed(2)} m`;
     slider.value=currentTime;
 }
 play.onclick=() => {playing=!playing;play.textContent=playing?'暂停':'播放';};

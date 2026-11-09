@@ -259,27 +259,36 @@ def validate(config, directory):
                          and metrics['formation_rmse'] < 0.2
                          and metrics['final_formation_rmse'] < 0.15)
     (directory/'metrics.json').write_text(json.dumps(metrics, indent=2, allow_nan=False)+'\n')
-    draw(config, rows, directory)
+    planar_points = [(float(row['x']), float(row['y'])) for row in rows]
+    for box in config['boxes']:
+        planar_points.extend([(box[0], box[1]), (box[3], box[4])])
+    xs, ys = zip(*planar_points)
+    extent = (min(xs)-1, min(ys)-1, max(xs)+1, max(ys)+1)
+    draw(config, rows, directory, extent)
     frames = []
     for offset in range(0,len(rows),3):
         group = rows[offset:offset+3]
         frames.append({'time':float(group[0]['time']),
                        'positions':[[float(row[key]) for key in ['x','y','z']] for row in group]})
-    data = {'frames':frames,'boxes':config['boxes'],'radius':config['radius'],'metrics':metrics}
+    data = {'frames':frames,'boxes':config['boxes'],'radius':config['radius'],'extent':extent,'metrics':metrics}
     template = (ROOT/'preview_template.html').read_text()
     (directory/'preview.html').write_text(template.replace('__FORMATION_DATA__',json.dumps(data,allow_nan=False)),encoding='utf-8')
     return metrics
 
 
-def draw(config, rows, directory):
+def draw(config, rows, directory, extent):
+    xmin, ymin, xmax, ymax = extent
+    scale = min(840/(xmax-xmin), 360/(ymax-ymin))
+
     def xy(x, y):
-        return 60+(x+12)*35, 230-y*40
+        return 480+(x-(xmin+xmax)/2)*scale, 230-(y-(ymin+ymax)/2)*scale
     elements = ['<svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" viewBox="0 0 960 480">',
                 '<rect width="960" height="480" fill="white"/>',
                 '<text x="30" y="30" font-size="21">Joint NMC / MINCO formation — '+config['name']+'</text>']
     for box in config['boxes']:
         left, top = xy(box[0], box[4])
-        elements.append(f'<rect x="{left}" y="{top}" width="{(box[3]-box[0])*35}" height="{(box[4]-box[1])*40}" fill="#cbd5e1"/>')
+        style = 'fill="none" stroke="#6b7c92" stroke-dasharray="5 4"' if box[2] > config['height'] else 'fill="#cbd5e1"'
+        elements.append(f'<rect x="{left}" y="{top}" width="{(box[3]-box[0])*scale}" height="{(box[4]-box[1])*scale}" {style}/>')
     colors = ['#2563eb', '#059669', '#d97706']
     for drone in range(3):
         points = ' '.join(f'{x:.3f},{y:.3f}' for row in rows if int(row['drone'])==drone for x,y in [xy(float(row['x']),float(row['y']))])

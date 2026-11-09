@@ -39,8 +39,16 @@ def search(config, formation_frame, box_distance):
             or not ymin <= start_y <= ymax or not ymin <= goal_y <= ymax):
         raise ValueError('A* endpoints must fit the forward lattice and search bounds')
 
-    obstacles = config['boxes']
     clearance = config['radius']+0.05
+    preferred_clearance = 0.55
+    # The triangle and column offsets are bounded by side_length. Outside
+    # this x margin a box cannot affect an edge's clearance or cost.
+    margin = config['side_length']+max(clearance, preferred_clearance)
+    nearby_boxes = [
+        [box for box in config['boxes']
+         if box[0] <= start_x+dx*(column+1)+margin and box[3] >= start_x+dx*column-margin]
+        for column in range(columns)
+    ]
     start, goal = (0, 0, 0, 0), (columns, goal_row, 0, 0)
     queue = [(math.hypot(goal_x-start_x, goal_y-start_y), 0.0, start)]
     costs, parents = {start: 0.0}, {}
@@ -56,6 +64,7 @@ def search(config, formation_frame, box_distance):
             continue
         expanded += 1
         x, y = start_x+dx*column, start_y+dy*row
+        obstacles = nearby_boxes[column]
         headings = range(max(-6, heading-2), min(6, heading+2)+1)
         for next_heading, climb in product(headings, vertical_moves):
             next_level = level+climb
@@ -80,6 +89,8 @@ def search(config, formation_frame, box_distance):
                 if not ymin <= sample_y <= ymax:
                     gap = -math.inf
                     break
+                if not obstacles:
+                    continue
                 altitude = base_height+dz*(level+climb*u) if dz else None
                 drones = formation_frame(sample_x, sample_y, cos_yaw, sin_yaw, altitude)
                 center = (sample_x, sample_y, drones[0][2])
@@ -90,7 +101,7 @@ def search(config, formation_frame, box_distance):
                     break
             if gap < clearance:
                 continue
-            next_cost += dx*2.0*max(0, 0.55-gap)**2
+            next_cost += dx*2.0*max(0, preferred_clearance-gap)**2
             if next_cost < costs.get(next_state, math.inf):
                 costs[next_state], parents[next_state] = next_cost, state
                 remaining = math.hypot(math.hypot(goal_x-(x+dx), goal_y-next_y), dz*next_level)
