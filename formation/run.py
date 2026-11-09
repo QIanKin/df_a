@@ -45,7 +45,18 @@ def generate(config, directory, manual_center=False):
     windows = config.get('deformation_windows', [[-7, -4, 4, 7]] if config['deform'] else [])
     if any(not (a < b <= c < d) for a, b, c, d in windows):
         raise ValueError('Invalid deformation window')
+    climb = config.get('climb')
+    if climb:
+        start, raised, lower, finish = climb['window']
+        low, high = climb['bounds']
+        if not (start < raised <= lower < finish and low < config['height'] < climb['height'] < high):
+            raise ValueError('Invalid common climb profile')
+
     def formation_frame(center_x, center_y, cos_yaw, sin_yaw):
+        height = config['height']
+        if climb:
+            amount = smooth_step((center_x-start)/(raised-start))*smooth_step((finish-center_x)/(finish-lower))
+            height += amount*(climb['height']-height)
         beta = max((smooth_step((center_x-a)/(b-a))*smooth_step((d-center_x)/(d-c))
                     for a, b, c, d in windows), default=0.0)
         points = []
@@ -54,7 +65,7 @@ def generate(config, directory, manual_center=False):
             lateral = (1-beta)*triangle[drone][1] + beta*column[drone][1]
             points.append([center_x+forward*cos_yaw-lateral*sin_yaw,
                            center_y+forward*sin_yaw+lateral*cos_yaw,
-                           config['height']])
+                           height])
         return points
 
     if 'center_search' in config and not manual_center:
@@ -80,6 +91,7 @@ def generate(config, directory, manual_center=False):
         for guide, point in zip(guides, formation_frame(center_x, center_y, cos_yaw, sin_yaw)):
             guide.append(point)
     route['samples'] = center_samples
+    route['heights'] = [point[2] for point in guides[0]]
     (directory/'center_route.json').write_text(json.dumps(route, indent=2)+'\n')
     settings = [pieces, config['radius'], config['separation'], config['max_velocity'], config['max_acceleration']]
     (directory/'settings.txt').write_text(' '.join(map(str, settings))+'\n')
@@ -157,6 +169,7 @@ def validate(config, directory):
     minimum_separation = math.inf
     minimum_clearance = math.inf
     maximum_velocity = maximum_acceleration = maximum_height_error = 0.0
+    minimum_height, maximum_height, maximum_height_difference = math.inf, -math.inf, 0.0
     formation_squared = []
     final_formation_squared = []
     duration = float(rows[-1]['time'])
@@ -171,6 +184,10 @@ def validate(config, directory):
         references = [[float(row[key]) for key in ['ref_x', 'ref_y', 'ref_z']] for row in group]
         if not all(math.isfinite(float(value)) for row in group for value in row.values()):
             raise ValueError('Nonfinite trajectory')
+        heights = [point[2] for point in positions]
+        minimum_height = min(minimum_height, *heights)
+        maximum_height = max(maximum_height, *heights)
+        maximum_height_difference = max(maximum_height_difference, max(heights)-min(heights))
         for point, row in zip(positions, group):
             for box in config['boxes']:
                 minimum_clearance = min(minimum_clearance, box_distance(point, box))
@@ -194,10 +211,18 @@ def validate(config, directory):
     # the global single-drone speed bound from polynomial stationary points.
     separation_lower_bound = minimum_separation - bounds['velocity']*max_step
     clearance_lower_bound = minimum_clearance - bounds['velocity']*max_step/2
+    height_ok = maximum_height_error < 1e-6
+    if 'climb' in config:
+        low, high = config['climb']['bounds']
+        between_samples = bounds['velocity']*max_step/2
+        height_ok = (minimum_height-between_samples >= low and maximum_height+between_samples <= high
+                     and maximum_height_difference < 1e-6)
     metrics = dict(solver, duration=duration, minimum_separation=minimum_separation,
                    minimum_obstacle_clearance=minimum_clearance if config['boxes'] else None,
                    maximum_velocity=maximum_velocity, maximum_acceleration=maximum_acceleration,
-                   maximum_height_error=maximum_height_error,
+                   maximum_height_error=maximum_height_error if 'climb' not in config else None,
+                   minimum_height=minimum_height, maximum_height=maximum_height,
+                   maximum_height_difference=maximum_height_difference,
                    polynomial_export_error=polynomial_error, ros_float32_error=float32_error,
                    velocity_bound=bounds['velocity'], acceleration_bound=bounds['acceleration'],
                    separation_lower_bound=separation_lower_bound,
@@ -222,7 +247,7 @@ def validate(config, directory):
                          and clearance_lower_bound >= config['radius']
                          and bounds['velocity'] <= config['max_velocity']+1e-6
                          and bounds['acceleration'] <= config['max_acceleration']+1e-6
-                         and maximum_height_error < 1e-6
+                         and height_ok
                          and endpoint_error < 1e-6
                          and metrics['formation_rmse'] < 0.2
                          and metrics['final_formation_rmse'] < 0.15)

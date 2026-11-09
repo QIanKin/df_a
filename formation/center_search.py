@@ -63,8 +63,9 @@ def search(config, formation_frame, box_distance):
                 if not ymin <= sample_y <= ymax:
                     gap = -math.inf
                     break
-                center = (sample_x, sample_y, config['height'])
-                for point in [center, *formation_frame(sample_x, sample_y, cos_yaw, sin_yaw)]:
+                drones = formation_frame(sample_x, sample_y, cos_yaw, sin_yaw)
+                center = (sample_x, sample_y, drones[0][2])
+                for point in [center, *drones]:
                     for box in obstacles:
                         gap = min(gap, box_distance(point, box))
                 if gap < clearance:

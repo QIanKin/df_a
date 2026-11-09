@@ -89,7 +89,7 @@ def main():
     outline = marker(10, Marker.LINE_STRIP, (0.17, 0.23, 0.31))
     outline.scale.x = 0.035
     caption = marker(11, Marker.TEXT_VIEW_FACING, (0.12, 0.20, 0.30))
-    caption.pose.position = point([-8.0, 4.0, 1.8])
+    caption.pose.position = point([-5.0, 4.0, 3.0] if 'climb' in config else [-8.0, 4.0, 1.8])
     caption.scale.z = 0.44
     start = None
 
@@ -107,6 +107,8 @@ def main():
             drone.pose.position = pos
         outline.points = positions+[positions[0]]
         caption.text = f'Formation replay  {elapsed:04.1f} / {duration:.1f} s'
+        if 'climb' in config:
+            caption.text = f'Altitude {sum(p.z for p in positions)/3:.2f} m  |  {elapsed:04.1f} / {duration:.1f} s'
         publisher.publish(MarkerArray(markers=static+drones+[outline, caption]))
 
     ros_node.create_timer(1/30, publish)

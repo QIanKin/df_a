@@ -40,11 +40,16 @@ def check(directory):
             reference_positions[drone].append([float(row[k]) for k in ['x','y','z']])
     maximum_error = squared_error = 0.0
     minimum_separation = minimum_clearance = math.inf
+    minimum_height, maximum_height, height_difference = math.inf, -math.inf, 0.0
     count = math.ceil(planned['duration']/0.01)
     for index in range(count+1):
         time = planned['duration']*index/count
         positions = [interpolate(actual_times[i],actual_positions[i],time) for i in range(3)]
         references = [interpolate(reference_times[i],reference_positions[i],time) for i in range(3)]
+        heights = [position[2] for position in positions]
+        minimum_height = min(minimum_height, *heights)
+        maximum_height = max(maximum_height, *heights)
+        height_difference = max(height_difference, max(heights)-min(heights))
         for position, reference in zip(positions,references):
             error = math.dist(position,reference)
             maximum_error = max(maximum_error,error)
@@ -62,6 +67,12 @@ def check(directory):
     metrics['passed'] = (execution['passed'] and maximum_error<0.1
                          and minimum_separation>=config['separation']
                          and minimum_clearance>=config['radius'])
+    if 'climb' in config:
+        low, high = config['climb']['bounds']
+        metrics.update(minimum_height=minimum_height, maximum_height=maximum_height,
+                       maximum_height_difference=height_difference)
+        metrics['passed'] = (metrics['passed'] and low <= minimum_height <= maximum_height <= high
+                             and height_difference <= 0.03)
     (directory/'ros_validation.json').write_text(json.dumps(metrics,indent=2,allow_nan=False)+'\n')
     return metrics
 
