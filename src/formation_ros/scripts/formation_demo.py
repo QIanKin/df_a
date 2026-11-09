@@ -24,7 +24,7 @@ class FormationDemo:
     def __init__(self):
         self.root = Path(rospkg.RosPack().get_path('formation_ros')).resolve().parents[1]
         self.scenario = rospy.get_param('~scenario', 'narrow')
-        if self.scenario not in ['open', 'wide', 'narrow']:
+        if self.scenario not in {path.stem for path in (self.root/'formation/scenarios').glob('*.json')}:
             raise ValueError('Unsupported scenario')
         self.directory = self.root/'formation/results'/self.scenario
         self.lock = threading.RLock()

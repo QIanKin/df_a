@@ -18,6 +18,18 @@ def smooth_step(value):
     return value**3 * (10 - 15 * value + 6 * value**2)
 
 
+def center_frame(anchors, x):
+    # x increases along the guide. Quintic transitions join horizontal sections
+    # with zero slope and curvature, so the heading also varies smoothly.
+    index = min(len(anchors)-2, bisect.bisect_right(anchors, [x, math.inf])-1)
+    (xa, ya), (xb, yb) = anchors[index:index+2]
+    u = (x-xa)/(xb-xa)
+    y = ya+(yb-ya)*smooth_step(u)
+    slope = (yb-ya)/(xb-xa)*30*u**2*(1-u)**2
+    scale = math.hypot(1, slope)
+    return y, 1/scale, slope/scale
+
+
 def generate(config, directory):
     directory.mkdir(parents=True, exist_ok=True)
     # A failed new run must not retain a previous successful acceptance result.
@@ -28,16 +40,26 @@ def generate(config, directory):
     triangle = [(side/math.sqrt(3), 0), (-side/(2*math.sqrt(3)), side/2),
                 (-side/(2*math.sqrt(3)), -side/2)]
     column = [(side, 0), (0, 0), (-side, 0)]
+    anchors = config.get('center_anchors', [[-10, 0], [10, 0]])
+    if (len(anchors) < 2 or any(len(point) != 2 or not all(map(math.isfinite, point)) for point in anchors)
+            or any(b[0] <= a[0] for a, b in zip(anchors, anchors[1:]))):
+        raise ValueError('Center anchors need finite x,y and strictly increasing x')
+    windows = config.get('deformation_windows', [[-7, -4, 4, 7]] if config['deform'] else [])
+    if any(not (a < b <= c < d) for a, b, c, d in windows):
+        raise ValueError('Invalid deformation window')
+    start_x, end_x = anchors[0][0], anchors[-1][0]
     guides = [[], [], []]
     for node in range(pieces + 1):
-        center_x = -10 + 20 * node/pieces
-        beta = 0.0
-        if config['deform']:
-            beta = smooth_step((center_x+7)/3) * smooth_step((7-center_x)/3)
+        center_x = start_x + (end_x-start_x) * node/pieces
+        center_y, cos_yaw, sin_yaw = center_frame(anchors, center_x)
+        beta = max((smooth_step((center_x-a)/(b-a))*smooth_step((d-center_x)/(d-c))
+                    for a, b, c, d in windows), default=0.0)
         for drone in range(3):
             forward = (1-beta)*triangle[drone][0] + beta*column[drone][0]
             lateral = (1-beta)*triangle[drone][1] + beta*column[drone][1]
-            guides[drone].append([center_x+forward, lateral, config['height']])
+            guides[drone].append([center_x+forward*cos_yaw-lateral*sin_yaw,
+                                  center_y+forward*sin_yaw+lateral*cos_yaw,
+                                  config['height']])
     settings = [pieces, config['radius'], config['separation'], config['max_velocity'], config['max_acceleration']]
     (directory/'settings.txt').write_text(' '.join(map(str, settings))+'\n')
     (directory/'guides.txt').write_text(''.join(' '.join(map(str, p))+'\n' for guide in guides for p in guide))
@@ -216,7 +238,7 @@ def draw(config, rows, directory):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--scenario', default='narrow', choices=['open','wide','narrow'])
+    parser.add_argument('--scenario', default='narrow', choices=sorted(path.stem for path in (ROOT/'scenarios').glob('*.json')))
     parser.add_argument('--check-gradient', action='store_true')
     parser.add_argument('--planner', type=Path, default=ROOT/'build/formation_planner')
     args = parser.parse_args()

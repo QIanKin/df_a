@@ -75,7 +75,7 @@ def main():
     for index, box in enumerate(config['boxes']):
         wall = marker(100+index, Marker.CUBE, (0.38, 0.44, 0.52))
         wall.pose.position = point([(box[a]+box[a+3])/2 for a in range(3)])
-        wall.scale.x, wall.scale.y, wall.scale.z = [box[a+3]-box[a] for a in range(3)]
+        wall.scale.x, wall.scale.y, wall.scale.z = [float(box[a+3]-box[a]) for a in range(3)]
         static.append(wall)
     drones = []
     for i, color in enumerate(COLORS):

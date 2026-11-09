@@ -2,7 +2,7 @@
 
 本模块针对已知静态地图、固定高度、三架同构无人机，实现集中式法向航点与共同分段时间优化。C++ 直接包含原仓库的 `poly_traj_utils.hpp` 和 `lbfgs.hpp`，复用 MINCO 与 L-BFGS。新增联合目标和水平法向参数化。
 
-Python 读取 JSON 场景，生成中心直线及三机引导点，调用 C++ 求解器，再检查输出轨迹。窄通道的变形进度由引导生成规则预先安排。当前三个测试场景的中心直线已知可通过，尚未实现通用地图的中心路径搜索。
+Python 读取 JSON 场景，按配置生成中心路线和三机引导点，调用 C++ 求解器，再检查输出轨迹。中心路线和变形区间由场景预设。
 
 ## 编译与运行
 
@@ -14,6 +14,7 @@ cmake --build formation/build -j 2
 python3 formation/run.py --scenario open --check-gradient
 python3 formation/run.py --scenario wide --check-gradient
 python3 formation/run.py --scenario narrow --check-gradient
+python3 formation/run.py --scenario slalom --check-gradient
 ```
 
 运行目录为 `formation/results/<场景名>/`。
@@ -31,17 +32,22 @@ python3 formation/run.py --scenario narrow --check-gradient
 
 Python 场景工具使用标准库，可以直接使用系统 Python。ROS1 回放脚本还需要 Noetic 的 Python 消息与客户端库。
 
-## 三个场景
+## 场景
 
 三机高度 1 米，三角形边长 2 米，安全半径 0.25 米，要求中心间距至少 0.7 米，速度上限 2 米每秒，加速度上限 2 米每平方秒。
 
 - `open` 为空旷环境，三角形共同前进。
 - `wide` 的通道宽 3.4 米，保持三角形通过。
 - `narrow` 的通道宽 1.4 米，提前由三角形转为纵队，通过后恢复。
+- `slalom` 有四面墙组成两个左右错开的 1.4 米窄口。三机沿 S 形路线前进，两个窄口之间保持纵队，通过第二个窄口后恢复三角形。
 
 在 `scenarios/*.json` 中修改盒状墙体范围、运动上限和安全尺寸。每个盒子由 `[xmin,ymin,zmin,xmax,ymax,zmax]` 表示。
 
-当前中心路径沿 x 轴从 -10 到 10 米。变形在中心位置 -7 到 -4 米间平滑完成，4 到 7 米间恢复。这是第一版固定场景规则，未实现按任意障碍分布自动选择变形时机。
+默认中心路线沿 x 轴从 -10 到 10 米。可用 `center_anchors` 指定一组 x 严格递增的 [x, y] 点。相邻点以五次曲线连接，编队朝向沿曲线水平切向旋转。
+
+每个 `deformation_windows` 条目依次指定开始收拢、完全收拢、开始恢复、恢复完成的中心 x 位置。默认窄通道的区间为 [-7, -4, 4, 7]。
+
+场景预设采用相同的起始中心和高度，与 ROS 启动文件中的三机初始位置一致。自行调整起始中心、高度或边长时，也需更新仿真初始位置。
 
 ## 联合目标与梯度
 
@@ -57,7 +63,7 @@ Python 场景工具使用标准库，可以直接使用系统 Python。ROS1 回�
 
 验收要求这些下界满足安全尺寸、速度和加速度满足配置上限、高度恒定，并在最后 5% 时间内恢复参考队形。计算使用双精度数值求根与浮点运算。另在采样点检查 ROS 消息转为 float32 后的位置误差。
 
-浏览器回放采用规划轨迹的理想位置。后续还需要控制器跟踪、扰动和三维场景验证。三个确定场景的结果不能代表任意地图的成功率。
+浏览器回放采用规划轨迹的理想位置。后续还需要控制器跟踪、扰动和三维场景验证。这些确定场景的结果不能代表任意地图的成功率。
 
 ## ROS1 三机仿真
 
@@ -71,7 +77,7 @@ source devel/setup.bash
 roslaunch formation_ros demo.launch scenario:=narrow
 ```
 
-支持 `scenario:=open`、`scenario:=wide` 和 `scenario:=narrow`。启动后，`formation_ros` 调用 C++ 联合求解器，将通过验收的分段多项式发给原仓库的三个 `traj_server`。三条消息使用同一开始时间。三个 `poscmd_2_odom` 节点将位置指令转换为仿真里程计，RViz 根据里程计更新机体位置。
+支持 `scenario:=open`、`scenario:=wide`、`scenario:=narrow` 和 `scenario:=slalom`。启动后，`formation_ros` 调用 C++ 联合求解器，将通过验收的分段多项式发给原仓库的三个 `traj_server`。三条消息使用同一开始时间。三个 `poscmd_2_odom` 节点将位置指令转换为仿真里程计，RViz 根据里程计更新机体位置。
 
 如需手动触发，启动时加上 `auto_start:=false`，随后在加载了同一工作区的另一个容器终端执行 `rosservice call /formation/start "{}"`。无需窗口时可以加 `rviz:=false`。
 
