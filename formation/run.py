@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import struct
 
+from center_search import search
+
 ROOT = Path(__file__).resolve().parent
 
 
@@ -30,36 +32,55 @@ def center_frame(anchors, x):
     return y, 1/scale, slope/scale
 
 
-def generate(config, directory):
+def generate(config, directory, manual_center=False):
     directory.mkdir(parents=True, exist_ok=True)
     # A failed new run must not retain a previous successful acceptance result.
-    for name in ['metrics.json', 'preview.html']:
+    for name in ['metrics.json', 'preview.html', 'center_route.json']:
         (directory/name).unlink(missing_ok=True)
     pieces = config['pieces']
     side = config['side_length']
     triangle = [(side/math.sqrt(3), 0), (-side/(2*math.sqrt(3)), side/2),
                 (-side/(2*math.sqrt(3)), -side/2)]
     column = [(side, 0), (0, 0), (-side, 0)]
-    anchors = config.get('center_anchors', [[-10, 0], [10, 0]])
-    if (len(anchors) < 2 or any(len(point) != 2 or not all(map(math.isfinite, point)) for point in anchors)
-            or any(b[0] <= a[0] for a, b in zip(anchors, anchors[1:]))):
-        raise ValueError('Center anchors need finite x,y and strictly increasing x')
     windows = config.get('deformation_windows', [[-7, -4, 4, 7]] if config['deform'] else [])
     if any(not (a < b <= c < d) for a, b, c, d in windows):
         raise ValueError('Invalid deformation window')
-    start_x, end_x = anchors[0][0], anchors[-1][0]
-    guides = [[], [], []]
-    for node in range(pieces + 1):
-        center_x = start_x + (end_x-start_x) * node/pieces
-        center_y, cos_yaw, sin_yaw = center_frame(anchors, center_x)
+    def formation_frame(center_x, center_y, cos_yaw, sin_yaw):
         beta = max((smooth_step((center_x-a)/(b-a))*smooth_step((d-center_x)/(d-c))
                     for a, b, c, d in windows), default=0.0)
+        points = []
         for drone in range(3):
             forward = (1-beta)*triangle[drone][0] + beta*column[drone][0]
             lateral = (1-beta)*triangle[drone][1] + beta*column[drone][1]
-            guides[drone].append([center_x+forward*cos_yaw-lateral*sin_yaw,
-                                  center_y+forward*sin_yaw+lateral*cos_yaw,
-                                  config['height']])
+            points.append([center_x+forward*cos_yaw-lateral*sin_yaw,
+                           center_y+forward*sin_yaw+lateral*cos_yaw,
+                           config['height']])
+        return points
+
+    if 'center_search' in config and not manual_center:
+        frame, route = search(config, formation_frame, box_distance)
+        start_x, end_x = route['knots'][0][0], route['knots'][-1][0]
+    else:
+        anchors = config.get('center_anchors', [[-10, 0], [10, 0]])
+        if (len(anchors) < 2 or any(len(point) != 2 or not all(map(math.isfinite, point)) for point in anchors)
+                or any(b[0] <= a[0] for a, b in zip(anchors, anchors[1:]))):
+            raise ValueError('Center anchors need finite x,y and strictly increasing x')
+
+        def frame(x):
+            return center_frame(anchors, x)
+
+        route = {'method': 'manual', 'anchors': anchors}
+        start_x, end_x = anchors[0][0], anchors[-1][0]
+    guides = [[], [], []]
+    center_samples = []
+    for node in range(pieces + 1):
+        center_x = start_x + (end_x-start_x) * node/pieces
+        center_y, cos_yaw, sin_yaw = frame(center_x)
+        center_samples.append([center_x, center_y, math.atan2(sin_yaw, cos_yaw)])
+        for guide, point in zip(guides, formation_frame(center_x, center_y, cos_yaw, sin_yaw)):
+            guide.append(point)
+    route['samples'] = center_samples
+    (directory/'center_route.json').write_text(json.dumps(route, indent=2)+'\n')
     settings = [pieces, config['radius'], config['separation'], config['max_velocity'], config['max_acceleration']]
     (directory/'settings.txt').write_text(' '.join(map(str, settings))+'\n')
     (directory/'guides.txt').write_text(''.join(' '.join(map(str, p))+'\n' for guide in guides for p in guide))
@@ -187,7 +208,7 @@ def validate(config, directory):
     metrics['scenario_sha256'] = hashlib.sha256((directory/'scenario.json').read_bytes()).hexdigest()
     metrics['polynomials_sha256'] = hashlib.sha256((directory/'polynomials.json').read_bytes()).hexdigest()
     metrics['source_sha256'] = {str(path.relative_to(ROOT.parent)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                for path in [ROOT/'src/formation_planner.cpp', ROOT/'run.py',
+                                for path in [ROOT/'src/formation_planner.cpp', ROOT/'run.py', ROOT/'center_search.py',
                                              ROOT.parent/'src/diff_planner/traj_opt/include/optimizer/poly_traj_utils.hpp',
                                              ROOT.parent/'src/diff_planner/traj_opt/include/optimizer/lbfgs.hpp']}
     endpoint_error = 0.0
@@ -239,12 +260,14 @@ def draw(config, rows, directory):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--scenario', default='narrow', choices=sorted(path.stem for path in (ROOT/'scenarios').glob('*.json')))
+    parser.add_argument('--manual-center', action='store_true', help='Use the manual reference route for comparison')
     parser.add_argument('--check-gradient', action='store_true')
     parser.add_argument('--planner', type=Path, default=ROOT/'build/formation_planner')
     args = parser.parse_args()
     config = json.loads((ROOT/'scenarios'/f'{args.scenario}.json').read_text())
-    directory = ROOT/'results'/args.scenario
-    generate(config, directory)
+    name = args.scenario + ('_manual' if args.manual_center else '')
+    directory = ROOT/'results'/name
+    generate(config, directory, args.manual_center)
     command = [str(args.planner.resolve()), str(directory)]
     if args.check_gradient:
         result = subprocess.run(command+['--check-gradient'], check=True, text=True, capture_output=True)
