@@ -32,6 +32,10 @@ def center_frame(anchors, x):
     return y, 1/scale, slope/scale
 
 
+def height_bounds(config):
+    return config.get('height_bounds') or config.get('climb', {}).get('bounds')
+
+
 def generate(config, directory, manual_center=False):
     directory.mkdir(parents=True, exist_ok=True)
     # A failed new run must not retain a previous successful acceptance result.
@@ -45,16 +49,18 @@ def generate(config, directory, manual_center=False):
     windows = config.get('deformation_windows', [[-7, -4, 4, 7]] if config['deform'] else [])
     if any(not (a < b <= c < d) for a, b, c, d in windows):
         raise ValueError('Invalid deformation window')
-    climb = config.get('climb')
+    use_search = 'center_search' in config and not manual_center
+    search_height = use_search and config['center_search'].get('height_step', 0.0)
+    climb = None if search_height else config.get('climb')
     if climb:
         start, raised, lower, finish = climb['window']
-        low, high = climb['bounds']
+        low, high = height_bounds(config)
         if not (start < raised <= lower < finish and low < config['height'] < climb['height'] < high):
             raise ValueError('Invalid common climb profile')
 
-    def formation_frame(center_x, center_y, cos_yaw, sin_yaw):
-        height = config['height']
-        if climb:
+    def formation_frame(center_x, center_y, cos_yaw, sin_yaw, altitude=None):
+        height = config['height'] if altitude is None else altitude
+        if altitude is None and climb:
             amount = smooth_step((center_x-start)/(raised-start))*smooth_step((finish-center_x)/(finish-lower))
             height += amount*(climb['height']-height)
         beta = max((smooth_step((center_x-a)/(b-a))*smooth_step((d-center_x)/(d-c))
@@ -68,7 +74,7 @@ def generate(config, directory, manual_center=False):
                            height])
         return points
 
-    if 'center_search' in config and not manual_center:
+    if use_search:
         frame, route = search(config, formation_frame, box_distance)
         start_x, end_x = route['knots'][0][0], route['knots'][-1][0]
     else:
@@ -78,7 +84,7 @@ def generate(config, directory, manual_center=False):
             raise ValueError('Center anchors need finite x,y and strictly increasing x')
 
         def frame(x):
-            return center_frame(anchors, x)
+            return (*center_frame(anchors, x), None)
 
         route = {'method': 'manual', 'anchors': anchors}
         start_x, end_x = anchors[0][0], anchors[-1][0]
@@ -86,9 +92,9 @@ def generate(config, directory, manual_center=False):
     center_samples = []
     for node in range(pieces + 1):
         center_x = start_x + (end_x-start_x) * node/pieces
-        center_y, cos_yaw, sin_yaw = frame(center_x)
+        center_y, cos_yaw, sin_yaw, altitude = frame(center_x)
         center_samples.append([center_x, center_y, math.atan2(sin_yaw, cos_yaw)])
-        for guide, point in zip(guides, formation_frame(center_x, center_y, cos_yaw, sin_yaw)):
+        for guide, point in zip(guides, formation_frame(center_x, center_y, cos_yaw, sin_yaw, altitude)):
             guide.append(point)
     route['samples'] = center_samples
     route['heights'] = [point[2] for point in guides[0]]
@@ -212,15 +218,16 @@ def validate(config, directory):
     separation_lower_bound = minimum_separation - bounds['velocity']*max_step
     clearance_lower_bound = minimum_clearance - bounds['velocity']*max_step/2
     height_ok = maximum_height_error < 1e-6
-    if 'climb' in config:
-        low, high = config['climb']['bounds']
+    altitude_limits = height_bounds(config)
+    if altitude_limits:
+        low, high = altitude_limits
         between_samples = bounds['velocity']*max_step/2
         height_ok = (minimum_height-between_samples >= low and maximum_height+between_samples <= high
                      and maximum_height_difference < 1e-6)
     metrics = dict(solver, duration=duration, minimum_separation=minimum_separation,
                    minimum_obstacle_clearance=minimum_clearance if config['boxes'] else None,
                    maximum_velocity=maximum_velocity, maximum_acceleration=maximum_acceleration,
-                   maximum_height_error=maximum_height_error if 'climb' not in config else None,
+                   maximum_height_error=maximum_height_error if not altitude_limits else None,
                    minimum_height=minimum_height, maximum_height=maximum_height,
                    maximum_height_difference=maximum_height_difference,
                    polynomial_export_error=polynomial_error, ros_float32_error=float32_error,

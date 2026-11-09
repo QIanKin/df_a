@@ -1,7 +1,8 @@
-"""A* on a forward-moving planar lattice with continuous heading."""
+"""A* on a forward-moving lattice with continuous heading."""
 
 import bisect
 import heapq
+from itertools import product
 import math
 import time
 
@@ -18,6 +19,18 @@ def search(config, formation_frame, box_distance):
     start_x, start_y = options['start']
     goal_x, goal_y = options['goal']
     ymin, ymax = options['y_bounds']
+    base_height = config['height']
+    dz = options.get('height_step', 0.0)
+    vertical_moves = (-1, 0, 1) if dz else (0,)
+    if dz:
+        low, high = config['height_bounds']
+        # Reserve room for interpolation and the continuous trajectory fit.
+        if not (dz > 0 and low+0.02 <= base_height <= high-0.02):
+            raise ValueError('Invalid A* height limits or grid spacing')
+        levels = range(math.ceil((low+0.02-base_height)/dz),
+                       math.floor((high-0.02-base_height)/dz)+1)
+    else:
+        levels = range(1)
     dx, dy, dslope = 0.5, 0.0625, 0.25
     columns = round((goal_x-start_x)/dx)
     goal_row = round((goal_y-start_y)/dy)
@@ -28,7 +41,7 @@ def search(config, formation_frame, box_distance):
 
     obstacles = config['boxes']
     clearance = config['radius']+0.05
-    start, goal = (0, 0, 0), (columns, goal_row, 0)
+    start, goal = (0, 0, 0, 0), (columns, goal_row, 0, 0)
     queue = [(math.hypot(goal_x-start_x, goal_y-start_y), 0.0, start)]
     costs, parents = {start: 0.0}, {}
     expanded = 0
@@ -38,22 +51,26 @@ def search(config, formation_frame, box_distance):
             continue
         if state == goal:
             break
-        column, row, heading = state
+        column, row, heading, level = state
         if column == columns:
             continue
         expanded += 1
         x, y = start_x+dx*column, start_y+dy*row
-        for next_heading in range(max(-6, heading-2), min(6, heading+2)+1):
+        headings = range(max(-6, heading-2), min(6, heading+2)+1)
+        for next_heading, climb in product(headings, vertical_moves):
+            next_level = level+climb
+            if next_level not in levels:
+                continue
             # Integrating a linear slope over dx gives an integer row change.
             next_row = row+heading+next_heading
-            next_state = (column+1, next_row, next_heading)
+            next_state = (column+1, next_row, next_heading, next_level)
             next_y = start_y+dy*next_row
             if column+1 == columns and next_state != goal:
                 continue
             if not ymin <= next_y <= ymax:
                 continue
             slope, next_slope = dslope*heading, dslope*next_heading
-            next_cost = cost+math.hypot(dx, next_y-y)+0.32*(next_slope-slope)**2
+            next_cost = cost+math.hypot(math.hypot(dx, next_y-y), climb*dz)+0.32*(next_slope-slope)**2+0.06*abs(climb)
             if next_cost >= costs.get(next_state, math.inf):
                 continue
             gap = math.inf
@@ -63,7 +80,8 @@ def search(config, formation_frame, box_distance):
                 if not ymin <= sample_y <= ymax:
                     gap = -math.inf
                     break
-                drones = formation_frame(sample_x, sample_y, cos_yaw, sin_yaw)
+                altitude = base_height+dz*(level+climb*u) if dz else None
+                drones = formation_frame(sample_x, sample_y, cos_yaw, sin_yaw, altitude)
                 center = (sample_x, sample_y, drones[0][2])
                 for point in [center, *drones]:
                     for box in obstacles:
@@ -75,7 +93,7 @@ def search(config, formation_frame, box_distance):
             next_cost += dx*2.0*max(0, 0.55-gap)**2
             if next_cost < costs.get(next_state, math.inf):
                 costs[next_state], parents[next_state] = next_cost, state
-                remaining = math.hypot(goal_x-(x+dx), goal_y-next_y)
+                remaining = math.hypot(math.hypot(goal_x-(x+dx), goal_y-next_y), dz*next_level)
                 heapq.heappush(queue, (next_cost+remaining, next_cost, next_state))
     else:
         raise RuntimeError('A* found no center route for the prescribed formation')
@@ -83,13 +101,17 @@ def search(config, formation_frame, box_distance):
     states = [goal]
     while states[-1] != start:
         states.append(parents[states[-1]])
-    knots = [(start_x+dx*i, start_y+dy*j, dslope*h) for i,j,h in reversed(states)]
+    knots = [(start_x+dx*i, start_y+dy*j, dslope*h, base_height+dz*z)
+             for i,j,h,z in reversed(states)]
     xs = [knot[0] for knot in knots]
 
     def frame(x):
         index = min(len(knots)-2, bisect.bisect_right(xs, x)-1)
-        xa, ya, slope = knots[index]
-        return edge_frame(ya, slope, knots[index+1][2], dx, (x-xa)/dx)
+        xa, ya, slope, za = knots[index]
+        u = (x-xa)/dx
+        y, cos_yaw, sin_yaw = edge_frame(ya, slope, knots[index+1][2], dx, u)
+        altitude = za+u*(knots[index+1][3]-za) if dz else None
+        return y, cos_yaw, sin_yaw, altitude
 
-    return frame, {'method': 'astar', 'knots': knots, 'expanded': expanded,
+    return frame, {'method': 'astar3d' if dz else 'astar', 'knots': knots, 'expanded': expanded,
                    'seconds': time.perf_counter()-started}

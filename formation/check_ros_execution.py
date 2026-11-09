@@ -7,7 +7,7 @@ import json
 import math
 from pathlib import Path
 
-from run import box_distance
+from run import box_distance, height_bounds
 
 
 def interpolate(times, positions, time):
@@ -67,8 +67,9 @@ def check(directory):
     metrics['passed'] = (execution['passed'] and maximum_error<0.1
                          and minimum_separation>=config['separation']
                          and minimum_clearance>=config['radius'])
-    if 'climb' in config:
-        low, high = config['climb']['bounds']
+    altitude_limits = height_bounds(config)
+    if altitude_limits:
+        low, high = altitude_limits
         metrics.update(minimum_height=minimum_height, maximum_height=maximum_height,
                        maximum_height_difference=height_difference)
         metrics['passed'] = (metrics['passed'] and low <= minimum_height <= maximum_height <= high
