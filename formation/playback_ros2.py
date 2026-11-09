@@ -14,6 +14,7 @@ from tf2_ros import StaticTransformBroadcaster
 from visualization_msgs.msg import Marker, MarkerArray
 
 from check_ros_execution import interpolate
+from run import height_bounds
 
 
 COLORS = ((0.15, 0.38, 0.92), (0.02, 0.60, 0.40), (0.85, 0.45, 0.05))
@@ -61,6 +62,8 @@ def main():
     if not math.isfinite(args.speed) or args.speed <= 0:
         parser.error('--speed must be positive and finite')
     config, duration, times, tracks = load_recording(args.directory)
+    altitude_limits = height_bounds(config)
+    show_altitude = altitude_limits is not None
     rclpy.init()
     ros_node = rclpy.create_node('formation_recording_playback')
     publisher = ros_node.create_publisher(MarkerArray, '/formation/markers', 10)
@@ -73,7 +76,9 @@ def main():
 
     static = []
     for index, box in enumerate(config['boxes']):
-        wall = marker(100+index, Marker.CUBE, (0.38, 0.44, 0.52))
+        low_wall = show_altitude and box[5] < altitude_limits[1]
+        color = (0.95, 0.50, 0.16) if low_wall else (0.38, 0.44, 0.52)
+        wall = marker(100+index, Marker.CUBE, color)
         wall.pose.position = point([(box[a]+box[a+3])/2 for a in range(3)])
         wall.scale.x, wall.scale.y, wall.scale.z = [float(box[a+3]-box[a]) for a in range(3)]
         static.append(wall)
@@ -89,7 +94,7 @@ def main():
     outline = marker(10, Marker.LINE_STRIP, (0.17, 0.23, 0.31))
     outline.scale.x = 0.035
     caption = marker(11, Marker.TEXT_VIEW_FACING, (0.12, 0.20, 0.30))
-    caption.pose.position = point([-5.0, 4.0, 3.0] if 'climb' in config else [-8.0, 4.0, 1.8])
+    caption.pose.position = point([-5.0, 4.0, 3.0] if show_altitude else [-8.0, 4.0, 1.8])
     caption.scale.z = 0.44
     start = None
 
@@ -107,7 +112,7 @@ def main():
             drone.pose.position = pos
         outline.points = positions+[positions[0]]
         caption.text = f'Formation replay  {elapsed:04.1f} / {duration:.1f} s'
-        if 'climb' in config:
+        if show_altitude:
             caption.text = f'Altitude {sum(p.z for p in positions)/3:.2f} m  |  {elapsed:04.1f} / {duration:.1f} s'
         publisher.publish(MarkerArray(markers=static+drones+[outline, caption]))
 

@@ -1,0 +1,64 @@
+{
+  "name": "narrow_step",
+  "pieces": 32,
+  "side_length": 2.0,
+  "height": 1.0,
+  "radius": 0.25,
+  "separation": 0.7,
+  "max_velocity": 2.0,
+  "max_acceleration": 2.0,
+  "deform": true,
+  "boxes": [
+    [
+      -1,
+      -0.7,
+      0,
+      1,
+      0.7,
+      0.85
+    ],
+    [
+      -2.5,
+      -4,
+      0,
+      2.5,
+      -0.7,
+      2.8
+    ],
+    [
+      -2.5,
+      0.7,
+      0,
+      2.5,
+      4,
+      2.8
+    ]
+  ],
+  "height_bounds": [
+    0.9,
+    1.75
+  ],
+  "center_search": {
+    "start": [
+      -10,
+      0
+    ],
+    "goal": [
+      10,
+      0
+    ],
+    "y_bounds": [
+      -4,
+      4
+    ],
+    "height_step": 0.1
+  },
+  "deformation_windows": [
+    [
+      -9,
+      -5,
+      5,
+      9
+    ]
+  ]
+}
