@@ -2,10 +2,10 @@
 
 ## 首次使用
 
-支持 Linux x86_64 桌面，X11 或带 XWayland 的 Wayland 会话。
-宿主只需 Docker Engine、可用的 Docker 用户权限、`xauth` 和网络；无需安装 ROS、CUDA 或 NVIDIA Container Toolkit。
+支持 Linux x86_64 桌面、带 XWayland 的 Wayland 会话及 Windows 上的 WSLg。
+宿主需要 Docker、可用的 Docker 用户权限和网络。Linux 桌面还需要 `xauth`。
 Ubuntu 宿主可用 `sudo apt-get install xauth` 安装显示认证工具。确认普通用户运行 `docker info` 成功。
-当前配置未验证 macOS、Windows 或 ARM 主机的 GUI，不宣称覆盖这些环境。
+WSLg 使用本地 X11 socket，无需配置 Xauthority。
 
 在克隆的仓库根目录，用宿主的图形桌面终端执行（不要 sudo）：
 
@@ -34,7 +34,7 @@ source devel/setup.bash
 roslaunch diff_planner run_sim_single.launch
 ```
 
-脚本只准备环境并进入 shell，不自动编译、启动 ROS 或发送目标。
+脚本准备环境并进入 shell。使用 `bash docker/enter.sh --prepare bash` 可只准备容器，便于从脚本调用 `docker exec`。
 在宿主再次执行入口即可打开同一容器的另一个终端，新终端仍需 `source` 项目的 devel。
 退出 shell 用 `exit`，停止容器用 `docker stop df-a-sim`。
 
@@ -46,15 +46,15 @@ roslaunch diff_planner run_sim_single.launch
 不要提交或拷贝这些编译产物到真机；真机拉取源码后在自己的 ROS 环境编译。
 
 容器里的 `/opt/df-a/bin/catkin_make` 为 ROS 原命令添加仿真包列表和默认 `-j2 -l2`。
-包含规划器、MOCHA、消息、地图/点云模拟、里程计、RViz 插件、手动控制和 multipoint，共 16 个包：
+包含规划器、MOCHA、消息、地图/点云模拟、里程计、RViz 插件、手动控制和 multipoint，共 17 个包：
 
 ```text
 quadrotor_msgs uav_utils pose_utils plan_env path_searching traj_utils traj_opt
 diff_planner poscmd_2_odom map_generator local_sensing_node odom_visualization
-rviz_plugins selected_points_publisher manual_take_over multipoint
+rviz_plugins selected_points_publisher manual_take_over multipoint formation_ros
 ```
 
-这 16 个包已经在公开 `osrf/ros:noetic-desktop-full` 基础镜像中按下面的原命令完成过干净编译，退出码为 0；其中包含 MOCHA 规划器和 RViz 插件：
+这 17 个包已经在公开 `osrf/ros:noetic-desktop-full` 基础镜像中按下面的原命令完成过干净编译，退出码为 0；其中包含 MOCHA 规划器和 RViz 插件：
 
 ```bash
 cd Diff-Planner
@@ -62,13 +62,13 @@ catkin_make
 source devel/setup.bash   # zsh 使用 setup.zsh
 ```
 
-这里的“完整编译”指仿真启动所需的 16 个包全部编译完成。仓库中需要真机 SDK、串口/传感器驱动、ARM 专用库或固定 `/home/nv` 路径的 VINS/LIO/RealSense 等包，不属于这套通用仿真构建范围；因此不能把整个仓库的所有硬件包都承诺在任何电脑的 Docker 中编译。真机仍按它自己的 ROS、设备 SDK 和 ARM 环境编译。仿真包列表只在容器内生效，不添加 `CATKIN_IGNORE`，也不修改真机 package.xml/CMake 配置。
+这里的“完整编译”指仿真启动所需的 17 个包全部编译完成。仓库中需要真机 SDK、串口/传感器驱动、ARM 专用库或固定 `/home/nv` 路径的 VINS/LIO/RealSense 等包，不属于这套通用仿真构建范围；因此不能把整个仓库的所有硬件包都承诺在任何电脑的 Docker 中编译。真机仍按它自己的 ROS、设备 SDK 和 ARM 环境编译。仿真包列表只在容器内生效，不添加 `CATKIN_IGNORE`，也不修改真机 package.xml/CMake 配置。
 
 `src/CMakeLists.txt` 指向 Noetic 的软链接会在容器中正常解析；宿主没有 ROS 时显示失效不影响此流程。
 
 ## 可视化和资源
 
-通过 Xauthority cookie 访问当前桌面，不使用 `xhost +`。默认 Mesa CPU 渲染，兼容 Intel/AMD/NVIDIA 宿主，速度取决于电脑配置。
+Linux 桌面通过 Xauthority cookie 访问当前显示，WSLg 使用本地 X11 socket。默认 Mesa CPU 渲染，兼容 Intel/AMD/NVIDIA 宿主，速度取决于电脑配置。
 请从实际图形桌面运行；SSH 无 DISPLAY 的终端不适用。
 
 默认只用 2 个编译进程，避免笔记本内存不足。可根据内存调整：

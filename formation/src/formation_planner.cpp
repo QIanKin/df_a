@@ -223,6 +223,30 @@ public:
         evaluate(x.data(), gradient.data());
         std::array<poly_traj::Trajectory,3> trajectories;
         for (int drone=0; drone<3; ++drone) trajectories[drone]=minco[drone].getTraj();
+        std::ofstream polynomial_file(directory+"/polynomials.json");
+        polynomial_file<<std::setprecision(17)<<"{\"drones\":[";
+        for (int drone=0; drone<3; ++drone) {
+            if (drone) polynomial_file<<',';
+            polynomial_file<<"{\"durations\":[";
+            for (int segment=0; segment<pieces; ++segment) {
+                if (segment) polynomial_file<<',';
+                polynomial_file<<trajectories[drone][segment].getDuration();
+            }
+            polynomial_file<<"],\"coefficients\":[";
+            for (int axis=0; axis<3; ++axis) {
+                if (axis) polynomial_file<<',';
+                polynomial_file<<'[';
+                for (int segment=0; segment<pieces; ++segment) {
+                    for (int degree=0; degree<6; ++degree) {
+                        if (segment || degree) polynomial_file<<',';
+                        polynomial_file<<trajectories[drone][segment].getCoeffMat()(axis,degree);
+                    }
+                }
+                polynomial_file<<']';
+            }
+            polynomial_file<<"]}";
+        }
+        polynomial_file<<"]}\n";
         double velocity_bound=0, acceleration_bound=0;
         for (int drone=0; drone<3; ++drone) {
             velocity_bound=std::max(velocity_bound,trajectories[drone].getMaxVelRate());

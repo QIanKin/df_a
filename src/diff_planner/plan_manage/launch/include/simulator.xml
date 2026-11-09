@@ -5,9 +5,6 @@
     <arg name="map_size_x_"/>
     <arg name="map_size_y_"/>
     <arg name="map_size_z_"/>
-    <arg name="c_num"/>
-    <arg name="p_num"/>
-    <arg name="min_dist"/>
     <arg name="odometry_topic"/>
     <arg name="drone_id"/>
 

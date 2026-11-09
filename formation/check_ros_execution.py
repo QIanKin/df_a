@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Align recorded ROS odometry to common timestamps and assess execution."""
+import argparse
+import bisect
+import csv
+import json
+import math
+from pathlib import Path
+
+from run import box_distance
+
+
+def interpolate(times, positions, time):
+    index = max(0, min(len(times)-2, bisect.bisect_right(times, time)-1))
+    fraction = (time-times[index])/(times[index+1]-times[index])
+    return [a+(b-a)*fraction for a,b in zip(positions[index],positions[index+1])]
+
+
+def check(directory):
+    config = json.loads((directory/'scenario.json').read_text())
+    planned = json.loads((directory/'metrics.json').read_text())
+    execution = json.loads((directory/'ros_execution_metrics.json').read_text())
+    starts = execution['trajectory_start']
+    actual_times, actual_positions = [[],[],[]], [[],[],[]]
+    with (directory/'ros_execution.csv').open() as source:
+        for row in csv.DictReader(source):
+            drone = int(row['drone'])
+            actual_times[drone].append(float(row['stamp'])-starts)
+            actual_positions[drone].append([float(row[k]) for k in ['x','y','z']])
+    for times in actual_times:
+        if len(times)<2 or times[0]>0 or times[-1]<planned['duration']:
+            raise ValueError('ROS trace does not cover the complete execution')
+        if any(b<=a for a,b in zip(times,times[1:])):
+            raise ValueError('ROS odometry timestamps are not strictly increasing')
+    reference_times, reference_positions = [[],[],[]], [[],[],[]]
+    with (directory/'trajectory.csv').open() as source:
+        for row in csv.DictReader(source):
+            drone = int(row['drone'])
+            reference_times[drone].append(float(row['time']))
+            reference_positions[drone].append([float(row[k]) for k in ['x','y','z']])
+    maximum_error = squared_error = 0.0
+    minimum_separation = minimum_clearance = math.inf
+    count = math.ceil(planned['duration']/0.01)
+    for index in range(count+1):
+        time = planned['duration']*index/count
+        positions = [interpolate(actual_times[i],actual_positions[i],time) for i in range(3)]
+        references = [interpolate(reference_times[i],reference_positions[i],time) for i in range(3)]
+        for position, reference in zip(positions,references):
+            error = math.dist(position,reference)
+            maximum_error = max(maximum_error,error)
+            squared_error += error*error
+            for box in config['boxes']:
+                minimum_clearance = min(minimum_clearance,box_distance(position,box))
+        for a in range(3):
+            for b in range(a+1,3):
+                minimum_separation = min(minimum_separation,math.dist(positions[a],positions[b]))
+    metrics = dict(maximum_tracking_error=maximum_error,
+                   tracking_rmse=math.sqrt(squared_error/(3*(count+1))),
+                   minimum_separation=minimum_separation,
+                   minimum_obstacle_clearance=minimum_clearance if config['boxes'] else None,
+                   final_position_error=execution['final_position_error'])
+    metrics['passed'] = (execution['passed'] and maximum_error<0.1
+                         and minimum_separation>=config['separation']
+                         and minimum_clearance>=config['radius'])
+    (directory/'ros_validation.json').write_text(json.dumps(metrics,indent=2,allow_nan=False)+'\n')
+    return metrics
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('directory',type=Path)
+    arguments = parser.parse_args()
+    result = check(arguments.directory)
+    print(json.dumps(result,indent=2))
+    raise SystemExit(0 if result['passed'] else 2)

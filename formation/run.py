@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Generate repeatable guides, run the joint C++ optimizer and validate its output."""
 import argparse
+import bisect
 import csv
 import hashlib
 import json
 import math
 from pathlib import Path
 import subprocess
+import struct
 
 ROOT = Path(__file__).resolve().parent
 
@@ -51,11 +53,64 @@ def box_distance(point, box):
     return -min(min(point[i]-box[i], box[i+3]-point[i]) for i in range(3))
 
 
+def check_polynomials(directory, rows):
+    """Check coefficient ordering and the float32 encoding used by PolyTraj.msg."""
+    polynomials = json.loads((directory/'polynomials.json').read_text())['drones']
+    if len(polynomials) != 3:
+        raise ValueError('Expected three polynomial trajectories')
+    def float32(value):
+        return struct.unpack('f', struct.pack('f', value))[0]
+    boundaries = []
+    encoded_boundaries = []
+    for polynomial in polynomials:
+        if len(polynomial['coefficients']) != 3:
+            raise ValueError('Expected three coordinate arrays')
+        pieces = len(polynomial['durations'])
+        if not pieces or any(len(axis) != 6*pieces for axis in polynomial['coefficients']):
+            raise ValueError('Invalid coefficient count')
+        if any(not math.isfinite(t) or t<=0 for t in polynomial['durations']):
+            raise ValueError('Invalid polynomial duration')
+        exact = [0.0]
+        encoded = [0.0]
+        for duration in polynomial['durations']:
+            exact.append(exact[-1]+duration)
+            encoded.append(encoded[-1]+float32(duration))
+        boundaries.append(exact)
+        encoded_boundaries.append(encoded)
+    if any(polynomial['durations'] != polynomials[0]['durations'] for polynomial in polynomials):
+        raise ValueError('Drone segment times differ')
+    maximum_error = maximum_encoded_error = 0.0
+    for row in rows:
+        drone = int(row['drone'])
+        time = float(row['time'])
+        polynomial = polynomials[drone]
+        for encoded, knots in [(False, boundaries[drone]), (True, encoded_boundaries[drone])]:
+            segment = min(len(knots)-2, max(0, bisect.bisect_right(knots, time)-1))
+            local_time = min(time, knots[-1])-knots[segment]
+            position = []
+            for axis in polynomial['coefficients']:
+                value = 0.0
+                for coefficient in axis[6*segment:6*segment+6]:
+                    value = value*local_time+(float32(coefficient) if encoded else coefficient)
+                position.append(value)
+            error = math.dist(position, [float(row[k]) for k in ['x','y','z']])
+            if not math.isfinite(error):
+                raise ValueError('Non-finite polynomial position')
+            if encoded:
+                maximum_encoded_error = max(maximum_encoded_error, error)
+            else:
+                maximum_error = max(maximum_error, error)
+    if maximum_error > 1e-7 or maximum_encoded_error > 1e-3:
+        raise ValueError('Polynomial export or ROS float32 encoding changed the trajectory')
+    return maximum_error, maximum_encoded_error
+
+
 def validate(config, directory):
     with (directory/'trajectory.csv').open() as source:
         rows = list(csv.DictReader(source))
     if not rows or len(rows) % 3:
         raise ValueError('Incomplete trajectory export')
+    polynomial_error, float32_error = check_polynomials(directory, rows)
     minimum_separation = math.inf
     minimum_clearance = math.inf
     maximum_velocity = maximum_acceleration = maximum_height_error = 0.0
@@ -100,6 +155,7 @@ def validate(config, directory):
                    minimum_obstacle_clearance=minimum_clearance if config['boxes'] else None,
                    maximum_velocity=maximum_velocity, maximum_acceleration=maximum_acceleration,
                    maximum_height_error=maximum_height_error,
+                   polynomial_export_error=polynomial_error, ros_float32_error=float32_error,
                    velocity_bound=bounds['velocity'], acceleration_bound=bounds['acceleration'],
                    separation_lower_bound=separation_lower_bound,
                    obstacle_clearance_lower_bound=clearance_lower_bound if config['boxes'] else None,
@@ -107,6 +163,7 @@ def validate(config, directory):
                    final_formation_rmse=math.sqrt(sum(final_formation_squared)/len(final_formation_squared)))
     metrics['trajectory_sha256'] = hashlib.sha256((directory/'trajectory.csv').read_bytes()).hexdigest()
     metrics['scenario_sha256'] = hashlib.sha256((directory/'scenario.json').read_bytes()).hexdigest()
+    metrics['polynomials_sha256'] = hashlib.sha256((directory/'polynomials.json').read_bytes()).hexdigest()
     metrics['source_sha256'] = {str(path.relative_to(ROOT.parent)): hashlib.sha256(path.read_bytes()).hexdigest()
                                 for path in [ROOT/'src/formation_planner.cpp', ROOT/'run.py',
                                              ROOT.parent/'src/diff_planner/traj_opt/include/optimizer/poly_traj_utils.hpp',
@@ -161,11 +218,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--scenario', default='narrow', choices=['open','wide','narrow'])
     parser.add_argument('--check-gradient', action='store_true')
+    parser.add_argument('--planner', type=Path, default=ROOT/'build/formation_planner')
     args = parser.parse_args()
     config = json.loads((ROOT/'scenarios'/f'{args.scenario}.json').read_text())
     directory = ROOT/'results'/args.scenario
     generate(config, directory)
-    command = [str(ROOT/'build/formation_planner'), str(directory)]
+    command = [str(args.planner.resolve()), str(directory)]
     if args.check_gradient:
         result = subprocess.run(command+['--check-gradient'], check=True, text=True, capture_output=True)
         (directory/'gradient_check.txt').write_text(result.stdout+result.stderr)
