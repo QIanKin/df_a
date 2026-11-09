@@ -13,8 +13,11 @@ def edge_frame(y, slope, next_slope, dx, progress):
     return (y+dx*progress*(slope+dy_dx)/2, 1/heading_scale, dy_dx/heading_scale)
 
 
-def search(config, formation_frame, box_distance):
+def search(config, formation_frame, box_distance, clearance_field=None):
     started = time.perf_counter()
+    weight = config['center_search'].get('heuristic_weight', 1.0)
+    if not math.isfinite(weight) or weight < 1:
+        raise ValueError('Invalid A* heuristic weight')
     options = config['center_search']
     start_x, start_y = options['start']
     goal_x, goal_y = options['goal']
@@ -44,8 +47,11 @@ def search(config, formation_frame, box_distance):
     # The triangle and column offsets are bounded by side_length. Outside
     # this x margin a box cannot affect an edge's clearance or cost.
     margin = config['side_length']+max(clearance, preferred_clearance)
+    boxes = config['boxes']
+    if clearance_field is not None:
+        boxes = boxes[:-config['point_cloud']['voxel_boxes']]
     nearby_boxes = [
-        [box for box in config['boxes']
+        [box for box in boxes
          if box[0] <= start_x+dx*(column+1)+margin and box[3] >= start_x+dx*column-margin]
         for column in range(columns)
     ]
@@ -89,14 +95,18 @@ def search(config, formation_frame, box_distance):
                 if not ymin <= sample_y <= ymax:
                     gap = -math.inf
                     break
-                if not obstacles:
+                if not obstacles and clearance_field is None:
                     continue
                 altitude = base_height+dz*(level+climb*u) if dz else None
                 drones = formation_frame(sample_x, sample_y, cos_yaw, sin_yaw, altitude)
                 center = (sample_x, sample_y, drones[0][2])
                 for point in [center, *drones]:
+                    if clearance_field is not None:
+                        gap = min(gap, clearance_field(point))
                     for box in obstacles:
                         gap = min(gap, box_distance(point, box))
+                    if gap < clearance:
+                        break
                 if gap < clearance:
                     break
             if gap < clearance:
@@ -105,7 +115,7 @@ def search(config, formation_frame, box_distance):
             if next_cost < costs.get(next_state, math.inf):
                 costs[next_state], parents[next_state] = next_cost, state
                 remaining = math.hypot(math.hypot(goal_x-(x+dx), goal_y-next_y), dz*next_level)
-                heapq.heappush(queue, (next_cost+remaining, next_cost, next_state))
+                heapq.heappush(queue, (next_cost+weight*remaining, next_cost, next_state))
     else:
         raise RuntimeError('A* found no center route for the prescribed formation')
 
@@ -125,4 +135,4 @@ def search(config, formation_frame, box_distance):
         return y, cos_yaw, sin_yaw, altitude
 
     return frame, {'method': 'astar3d' if dz else 'astar', 'knots': knots, 'expanded': expanded,
-                   'seconds': time.perf_counter()-started}
+                   'seconds': time.perf_counter()-started, 'heuristic_weight': weight}

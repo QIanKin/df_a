@@ -1,16 +1,17 @@
 <launch>
   <arg name="scenario" default="narrow"/>
   <arg name="rviz" default="true"/>
-  <arg name="rviz_config" default="$(eval 'formation_mixed.rviz' if arg('scenario') == 'mixed_course' else 'formation.rviz')"/>
+  <arg name="rviz_config" default="$(eval {'mixed_course': 'formation_mixed.rviz', 'original_forest': 'formation_forest.rviz'}.get(arg('scenario'), 'formation.rviz'))"/>
+  <arg name="start_x" default="$(eval -18.0 if arg('scenario') == 'original_forest' else -10.0)"/>
   <arg name="auto_start" default="true"/>
   <include file="$(find formation_ros)/launch/agent.launch">
-    <arg name="id" value="0"/><arg name="x" value="-8.84529946162075"/><arg name="y" value="0"/>
+    <arg name="id" value="0"/><arg name="x" value="$(eval arg('start_x') + 1.15470053837925)"/><arg name="y" value="0"/>
   </include>
   <include file="$(find formation_ros)/launch/agent.launch">
-    <arg name="id" value="1"/><arg name="x" value="-10.5773502691896"/><arg name="y" value="1"/>
+    <arg name="id" value="1"/><arg name="x" value="$(eval arg('start_x') - 0.577350269189626)"/><arg name="y" value="1"/>
   </include>
   <include file="$(find formation_ros)/launch/agent.launch">
-    <arg name="id" value="2"/><arg name="x" value="-10.5773502691896"/><arg name="y" value="-1"/>
+    <arg name="id" value="2"/><arg name="x" value="$(eval arg('start_x') - 0.577350269189626)"/><arg name="y" value="-1"/>
   </include>
   <node pkg="formation_ros" type="formation_demo.py" name="formation_demo" output="screen" required="true">
     <param name="scenario" value="$(arg scenario)"/>

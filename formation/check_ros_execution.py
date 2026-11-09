@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 from run import box_distance, height_bounds
+from voxel_map import BoxLookup
 
 
 def interpolate(times, positions, time):
@@ -40,6 +41,7 @@ def check(directory):
             reference_positions[drone].append([float(row[k]) for k in ['x','y','z']])
     maximum_error = squared_error = 0.0
     minimum_separation = minimum_clearance = math.inf
+    lookup = BoxLookup(config['boxes'],1.0) if 'point_cloud' in config else None
     minimum_height, maximum_height, height_difference = math.inf, -math.inf, 0.0
     count = math.ceil(planned['duration']/0.01)
     for index in range(count+1):
@@ -54,8 +56,11 @@ def check(directory):
             error = math.dist(position,reference)
             maximum_error = max(maximum_error,error)
             squared_error += error*error
-            for box in config['boxes']:
-                minimum_clearance = min(minimum_clearance,box_distance(position,box))
+            if lookup is None:
+                for box in config['boxes']:
+                    minimum_clearance = min(minimum_clearance,box_distance(position,box))
+            else:
+                minimum_clearance = min(minimum_clearance,lookup(position,box_distance))
         for a in range(3):
             for b in range(a+1,3):
                 minimum_separation = min(minimum_separation,math.dist(positions[a],positions[b]))

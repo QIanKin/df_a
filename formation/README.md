@@ -18,6 +18,7 @@ python3 formation/run.py --scenario slalom --check-gradient
 python3 formation/run.py --scenario low_wall --check-gradient
 python3 formation/run.py --scenario narrow_step --check-gradient
 python3 formation/run.py --scenario mixed_course --check-gradient
+python3 formation/run.py --scenario original_forest --check-gradient
 ```
 
 运行目录为 `formation/results/<场景名>/`。
@@ -51,6 +52,10 @@ Python 场景工具使用标准库，可以直接使用系统 Python。ROS1 回�
 
 - `mixed_course` 的中心起终点相距 42 米，九个盒体构成错位宽门、带低墙的窄道、悬空梁和第二处宽门低墙。三维 A* 决定升降，窄道变形区间预设。
 
+- `original_forest` 使用原仓库随机森林单机运行保存的 91,555 点快照。三机从中心 x=-18 米飞到 x=18 米，林中保持纵队，水平路线和共同高度由加权 A* 搜索。
+
+点云场景需要 NumPy，现有 Noetic 容器已具备。原始点云以 `maps/forest_cloud.csv.gz` 固定保存并核验 SHA256。程序把每个采样点所在的 0.10 米体素作为占据体素，合并竖向相连体素。A* 使用保守距离场，后端和验收仍针对这些体素的实际盒体边界计算净距。RViz 显示同一组占据体素。
+
 在 `scenarios/*.json` 中修改盒状墙体范围、运动上限和安全尺寸。每个盒子由 `[xmin,ymin,zmin,xmax,ymax,zmax]` 表示。
 
 默认中心路线沿 x 轴从 -10 到 10 米。可用 `center_anchors` 指定一组 x 严格递增的 [x, y] 点。相邻点以五次曲线连接，编队朝向沿曲线水平切向旋转。
@@ -75,7 +80,7 @@ python3 formation/run.py --scenario slalom --manual-center --check-gradient
 python3 formation/run.py --scenario low_wall --manual-center --check-gradient
 ```
 
-场景预设采用相同的起始中心和高度，与 ROS 启动文件中的三机初始位置一致。自行调整起始中心、高度或边长时，也需更新仿真初始位置。
+森林场景的起始中心 x 为 -18 米，其余预设为 -10 米。ROS 启动文件根据场景设置初始中心。自行调整起始中心、高度或边长时，也需更新仿真初始位置。
 
 ## 联合目标与梯度
 
@@ -105,7 +110,7 @@ source devel/setup.bash
 roslaunch formation_ros demo.launch scenario:=narrow
 ```
 
-支持 `scenario:=open`、`scenario:=wide`、`scenario:=narrow`、`scenario:=slalom`、`scenario:=low_wall`、`scenario:=narrow_step` 和 `scenario:=mixed_course`。启动后，`formation_ros` 调用 C++ 联合求解器，将通过验收的分段多项式发给原仓库的三个 `traj_server`。三条消息使用同一开始时间。三个 `poscmd_2_odom` 节点将位置指令转换为仿真里程计，RViz 根据里程计更新机体位置。`mixed_course` 默认使用能显示全程的 RViz 视图。
+支持 `scenario:=open`、`scenario:=wide`、`scenario:=narrow`、`scenario:=slalom`、`scenario:=low_wall`、`scenario:=narrow_step`、`scenario:=mixed_course` 和 `scenario:=original_forest`。启动后，`formation_ros` 调用 C++ 联合求解器，将通过验收的分段多项式发给原仓库的三个 `traj_server`。三条消息使用同一开始时间。三个 `poscmd_2_odom` 节点将位置指令转换为仿真里程计，RViz 根据里程计更新机体位置。`mixed_course` 默认使用能显示全程的 RViz 视图。
 
 如需手动触发，启动时加上 `auto_start:=false`，随后在加载了同一工作区的另一个容器终端执行 `rosservice call /formation/start "{}"`。无需窗口时可以加 `rviz:=false`。
 

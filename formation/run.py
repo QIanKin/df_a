@@ -11,6 +11,7 @@ import subprocess
 import struct
 
 from center_search import search
+from voxel_map import BoxLookup, ClearanceField, load_cloud
 
 ROOT = Path(__file__).resolve().parent
 
@@ -36,7 +37,7 @@ def height_bounds(config):
     return config.get('height_bounds') or config.get('climb', {}).get('bounds')
 
 
-def generate(config, directory, manual_center=False):
+def generate(config, directory, manual_center=False, clearance_field=None):
     directory.mkdir(parents=True, exist_ok=True)
     # A failed new run must not retain a previous successful acceptance result.
     for name in ['metrics.json', 'preview.html', 'center_route.json']:
@@ -75,7 +76,7 @@ def generate(config, directory, manual_center=False):
         return points
 
     if use_search:
-        frame, route = search(config, formation_frame, box_distance)
+        frame, route = search(config, formation_frame, box_distance, clearance_field)
         start_x, end_x = route['knots'][0][0], route['knots'][-1][0]
     else:
         anchors = config.get('center_anchors', [[-10, 0], [10, 0]])
@@ -174,6 +175,7 @@ def validate(config, directory):
     polynomial_error, float32_error = check_polynomials(directory, rows)
     minimum_separation = math.inf
     minimum_clearance = math.inf
+    lookup = BoxLookup(config['boxes'],1.0) if 'point_cloud' in config else None
     maximum_velocity = maximum_acceleration = maximum_height_error = 0.0
     minimum_height, maximum_height, maximum_height_difference = math.inf, -math.inf, 0.0
     formation_squared = []
@@ -195,8 +197,11 @@ def validate(config, directory):
         maximum_height = max(maximum_height, *heights)
         maximum_height_difference = max(maximum_height_difference, max(heights)-min(heights))
         for point, row in zip(positions, group):
-            for box in config['boxes']:
-                minimum_clearance = min(minimum_clearance, box_distance(point, box))
+            if lookup is None:
+                for box in config['boxes']:
+                    minimum_clearance = min(minimum_clearance, box_distance(point, box))
+            else:
+                minimum_clearance = min(minimum_clearance,lookup(point,box_distance))
             maximum_velocity = max(maximum_velocity, math.sqrt(sum(float(row[k])**2 for k in ['vx','vy','vz'])))
             maximum_acceleration = max(maximum_acceleration, math.sqrt(sum(float(row[k])**2 for k in ['ax','ay','az'])))
             maximum_height_error = max(maximum_height_error, abs(point[2]-config['height']))
@@ -240,7 +245,7 @@ def validate(config, directory):
     metrics['scenario_sha256'] = hashlib.sha256((directory/'scenario.json').read_bytes()).hexdigest()
     metrics['polynomials_sha256'] = hashlib.sha256((directory/'polynomials.json').read_bytes()).hexdigest()
     metrics['source_sha256'] = {str(path.relative_to(ROOT.parent)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                for path in [ROOT/'src/formation_planner.cpp', ROOT/'run.py', ROOT/'center_search.py',
+                                for path in [ROOT/'src/formation_planner.cpp', ROOT/'run.py', ROOT/'center_search.py', ROOT/'voxel_map.py',
                                              ROOT.parent/'src/diff_planner/traj_opt/include/optimizer/poly_traj_utils.hpp',
                                              ROOT.parent/'src/diff_planner/traj_opt/include/optimizer/lbfgs.hpp']}
     endpoint_error = 0.0
@@ -308,7 +313,13 @@ def main():
     config = json.loads((ROOT/'scenarios'/f'{args.scenario}.json').read_text())
     name = args.scenario + ('_manual' if args.manual_center else '')
     directory = ROOT/'results'/name
-    generate(config, directory, args.manual_center)
+    clearance_field = None
+    if 'point_cloud' in config:
+        columns = load_cloud(config, ROOT)
+        if config['radius']+0.05 > 0.55:
+            raise ValueError('Point-cloud search radius exceeds the clearance field')
+        clearance_field = ClearanceField(columns, config['point_cloud']['voxel_size'], 0.55)
+    generate(config, directory, args.manual_center, clearance_field)
     command = [str(args.planner.resolve()), str(directory)]
     if args.check_gradient:
         result = subprocess.run(command+['--check-gradient'], check=True, text=True, capture_output=True)

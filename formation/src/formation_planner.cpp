@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <random>
 #include <stdexcept>
 #include "poly_traj_utils.hpp"
@@ -50,6 +51,19 @@ public:
     std::array<Matrix, 3> guides, normals;
     std::array<poly_traj::MinJerkOpt, 3> minco;
     std::vector<Box> obstacles;
+    std::map<std::pair<int, int>, std::vector<size_t>> obstacleBins;
+
+    void indexObstacles()
+    {
+        obstacleBins.clear();
+        const double margin = radius+0.10;
+        for (size_t i=0; i<obstacles.size(); ++i) {
+            const Box &box = obstacles[i];
+            for (int x=std::floor(box.lower.x()-margin); x<=std::floor(box.upper.x()+margin); ++x)
+                for (int y=std::floor(box.lower.y()-margin); y<=std::floor(box.upper.y()+margin); ++y)
+                    obstacleBins[{x,y}].push_back(i);
+        }
+    }
     int evaluations = 0;
 
     int spatialSize() const { return 3 * (pieces - 1); }
@@ -152,7 +166,10 @@ public:
                     Vector error = position[drone] - reference[drone];
                     sample_cost += anchor_weight * error.squaredNorm();
                     position_grad[drone] += 2*anchor_weight*error;
-                    for (const Box &box : obstacles) {
+                    auto bin = obstacleBins.find({static_cast<int>(std::floor(position[drone].x())),
+                                                  static_cast<int>(std::floor(position[drone].y()))});
+                    if (bin != obstacleBins.end()) for (size_t index : bin->second) {
+                        const Box &box = obstacles[index];
                         Vector direction;
                         double gap = radius + 0.10 - boxDistance(position[drone], box, direction);
                         if (gap > 0) {
@@ -298,6 +315,7 @@ int main(int argc,char **argv)
             check_obstacle.lower=center+Vector(-0.4,-0.2,-0.4);
             check_obstacle.upper=center+Vector(0.6,0.3,0.4);
             problem.obstacles.push_back(check_obstacle);
+            problem.indexObstacles();
             std::mt19937 generator(42); std::normal_distribution<double> normal;
             for(int i=0;i<x.size();++i)x(i)+=0.02*normal(generator);
             Eigen::VectorXd gradient(x.size()), scratch(x.size());
@@ -317,6 +335,7 @@ int main(int argc,char **argv)
             std::cout<<"gradient_relative_error="<<maximum_error<<'\n';
             return maximum_error<1e-4 ? 0 : 2;
         }
+        problem.indexObstacles();
         lbfgs::lbfgs_parameter_t parameters; lbfgs::lbfgs_load_default_parameters(&parameters);
         parameters.max_iterations=1500; parameters.mem_size=16; parameters.past=10; parameters.delta=1e-7;
         double cost=0;

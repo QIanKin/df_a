@@ -15,6 +15,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from check_ros_execution import interpolate
 from run import height_bounds
+from voxel_map import voxel_marker_groups
 
 
 COLORS = ((0.15, 0.38, 0.92), (0.02, 0.60, 0.40), (0.85, 0.45, 0.05))
@@ -75,7 +76,14 @@ def main():
     broadcaster.sendTransform(frame)
 
     static = []
-    for index, box in enumerate(config['boxes']):
+    is_cloud = 'point_cloud' in config
+    if is_cloud:
+        for index, (size, centers) in enumerate(voxel_marker_groups(config['boxes'])):
+            wall = marker(1000+index, Marker.CUBE_LIST, (0.46, 0.54, 0.62))
+            wall.scale.x, wall.scale.y, wall.scale.z = size
+            wall.points = [point(center) for center in centers]
+            static.append(wall)
+    for index, box in enumerate([] if is_cloud else config['boxes']):
         low_wall = show_altitude and box[5] < altitude_limits[1]
         overhead = box[2] > config['height']
         color = (0.95, 0.50, 0.16) if low_wall else (0.38, 0.44, 0.52)

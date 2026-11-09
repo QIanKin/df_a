@@ -150,7 +150,17 @@ class FormationDemo:
         config = json.loads((self.directory/'scenario.json').read_text())
         self.radius = config['radius']
         markers = []
-        for index, box in enumerate(config['boxes']):
+        is_cloud = 'point_cloud' in config
+        if is_cloud:
+            sys.path.insert(0, str(self.root/'formation'))
+            from voxel_map import voxel_marker_groups
+            for index, (size, centers) in enumerate(voxel_marker_groups(config['boxes'])):
+                marker = self.marker(1000+index, Marker.CUBE_LIST)
+                marker.scale.x, marker.scale.y, marker.scale.z = size
+                marker.color.r, marker.color.g, marker.color.b = (0.46,0.54,0.62)
+                marker.points = [Point(*center) for center in centers]
+                markers.append(marker)
+        for index, box in enumerate([] if is_cloud else config['boxes']):
             marker = self.marker(100+index, Marker.CUBE)
             marker.pose.position = Point(*[(box[i]+box[i+3])/2 for i in range(3)])
             marker.scale.x, marker.scale.y, marker.scale.z = [box[i+3]-box[i] for i in range(3)]

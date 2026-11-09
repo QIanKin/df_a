@@ -1,0 +1,45 @@
+{
+  "name": "original_forest",
+  "pieces": 80,
+  "side_length": 2.0,
+  "height": 1.0,
+  "radius": 0.25,
+  "separation": 0.7,
+  "max_velocity": 2.0,
+  "max_acceleration": 2.0,
+  "deform": true,
+  "boxes": [],
+  "height_bounds": [
+    0.9,
+    2.85
+  ],
+  "center_search": {
+    "start": [
+      -18,
+      0
+    ],
+    "goal": [
+      18,
+      0
+    ],
+    "y_bounds": [
+      -10,
+      10
+    ],
+    "height_step": 0.1,
+    "heuristic_weight": 1.7
+  },
+  "deformation_windows": [
+    [
+      -17.5,
+      -15.5,
+      15.5,
+      17.5
+    ]
+  ],
+  "point_cloud": {
+    "file": "maps/forest_cloud.csv.gz",
+    "voxel_size": 0.1,
+    "sha256": "76e97e48c0cc86fe994ca14fad3d4a1eb5c81367da32d93a4102434692677612"
+  }
+}
