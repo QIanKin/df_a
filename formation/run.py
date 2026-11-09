@@ -11,6 +11,7 @@ import subprocess
 import struct
 
 from center_search import search
+from deformation import schedule
 from voxel_map import BoxLookup, ClearanceField, load_cloud
 
 ROOT = Path(__file__).resolve().parent
@@ -37,7 +38,7 @@ def height_bounds(config):
     return config.get('height_bounds') or config.get('climb', {}).get('bounds')
 
 
-def generate(config, directory, manual_center=False, clearance_field=None):
+def generate(config, directory, manual_center=False, clearance_field=None, manual_deformation=False):
     directory.mkdir(parents=True, exist_ok=True)
     # A failed new run must not retain a previous successful acceptance result.
     for name in ['metrics.json', 'preview.html', 'center_route.json']:
@@ -47,7 +48,7 @@ def generate(config, directory, manual_center=False, clearance_field=None):
     triangle = [(side/math.sqrt(3), 0), (-side/(2*math.sqrt(3)), side/2),
                 (-side/(2*math.sqrt(3)), -side/2)]
     column = [(side, 0), (0, 0), (-side, 0)]
-    windows = config.get('deformation_windows', [[-7, -4, 4, 7]] if config['deform'] else [])
+    windows = config.get('deformation_windows', [[-7, -4, 4, 7]] if config.get('deform') else []) if manual_deformation else []
     if any(not (a < b <= c < d) for a, b, c, d in windows):
         raise ValueError('Invalid deformation window')
     use_search = 'center_search' in config and not manual_center
@@ -59,13 +60,15 @@ def generate(config, directory, manual_center=False, clearance_field=None):
         if not (start < raised <= lower < finish and low < config['height'] < climb['height'] < high):
             raise ValueError('Invalid common climb profile')
 
-    def formation_frame(center_x, center_y, cos_yaw, sin_yaw, altitude=None):
+    def preset_beta(x):
+        return max((smooth_step((x-a)/(b-a))*smooth_step((d-x)/(d-c))
+                    for a, b, c, d in windows), default=0.0)
+
+    def formation_frame(center_x, center_y, cos_yaw, sin_yaw, altitude, beta):
         height = config['height'] if altitude is None else altitude
         if altitude is None and climb:
             amount = smooth_step((center_x-start)/(raised-start))*smooth_step((finish-center_x)/(finish-lower))
             height += amount*(climb['height']-height)
-        beta = max((smooth_step((center_x-a)/(b-a))*smooth_step((d-center_x)/(d-c))
-                    for a, b, c, d in windows), default=0.0)
         points = []
         for drone in range(3):
             forward = (1-beta)*triangle[drone][0] + beta*column[drone][0]
@@ -76,7 +79,17 @@ def generate(config, directory, manual_center=False, clearance_field=None):
         return points
 
     if use_search:
-        frame, route = search(config, formation_frame, box_distance, clearance_field)
+        # A* proposes a center route with a fixed compact template on
+        # deformed scenarios. Only the second stage schedules actual shapes.
+        seed_beta = float(bool(config.get('deform')))
+
+        def search_formation(x, y, cos_yaw, sin_yaw, altitude):
+            beta = preset_beta(x) if manual_deformation else seed_beta
+            return formation_frame(x, y, cos_yaw, sin_yaw, altitude, beta)
+
+        frame, route = search(config, search_formation, box_distance, clearance_field)
+        if not manual_deformation:
+            route['search_template_beta'] = seed_beta
         start_x, end_x = route['knots'][0][0], route['knots'][-1][0]
     else:
         anchors = config.get('center_anchors', [[-10, 0], [10, 0]])
@@ -89,15 +102,29 @@ def generate(config, directory, manual_center=False, clearance_field=None):
 
         route = {'method': 'manual', 'anchors': anchors}
         start_x, end_x = anchors[0][0], anchors[-1][0]
-    guides = [[], [], []]
-    center_samples = []
-    for node in range(pieces + 1):
-        center_x = start_x + (end_x-start_x) * node/pieces
-        center_y, cos_yaw, sin_yaw, altitude = frame(center_x)
-        center_samples.append([center_x, center_y, math.atan2(sin_yaw, cos_yaw)])
-        for guide, point in zip(guides, formation_frame(center_x, center_y, cos_yaw, sin_yaw, altitude)):
-            guide.append(point)
-    route['samples'] = center_samples
+    xs = [start_x+(end_x-start_x)*node/pieces for node in range(pieces+1)]
+    frames = [(x, *frame(x)) for x in xs]
+
+    def positions(node, beta):
+        return formation_frame(*frames[node], beta)
+
+    if manual_deformation:
+        beta = [preset_beta(x) for x in xs]
+        schedule_info = {'method': 'manual_windows'}
+    else:
+        lookup = BoxLookup(config['boxes'], config['radius']+
+                           config.get('deformation_search', {}).get('clearance_margin', 0.06)+0.5) if config['boxes'] else None
+
+        def obstacle_distance(point):
+            return lookup(point, box_distance) if lookup is not None else math.inf
+
+        beta, schedule_info = schedule(positions, obstacle_distance, config)
+
+    guides = list(zip(*(positions(node, value) for node, value in enumerate(beta))))
+    route['beta'] = beta
+    route['deformation'] = schedule_info
+    route['samples'] = [[x, y, math.atan2(sin_yaw, cos_yaw)]
+                        for x, y, cos_yaw, sin_yaw, _ in frames]
     route['heights'] = [point[2] for point in guides[0]]
     (directory/'center_route.json').write_text(json.dumps(route, indent=2)+'\n')
     settings = [pieces, config['radius'], config['separation'], config['max_velocity'], config['max_acceleration']]
@@ -245,7 +272,7 @@ def validate(config, directory):
     metrics['scenario_sha256'] = hashlib.sha256((directory/'scenario.json').read_bytes()).hexdigest()
     metrics['polynomials_sha256'] = hashlib.sha256((directory/'polynomials.json').read_bytes()).hexdigest()
     metrics['source_sha256'] = {str(path.relative_to(ROOT.parent)): hashlib.sha256(path.read_bytes()).hexdigest()
-                                for path in [ROOT/'src/formation_planner.cpp', ROOT/'run.py', ROOT/'center_search.py', ROOT/'voxel_map.py',
+                                for path in [ROOT/'src/formation_planner.cpp', ROOT/'run.py', ROOT/'center_search.py', ROOT/'voxel_map.py', ROOT/'deformation.py',
                                              ROOT.parent/'src/diff_planner/traj_opt/include/optimizer/poly_traj_utils.hpp',
                                              ROOT.parent/'src/diff_planner/traj_opt/include/optimizer/lbfgs.hpp']}
     endpoint_error = 0.0
@@ -307,19 +334,20 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--scenario', default='narrow', choices=sorted(path.stem for path in (ROOT/'scenarios').glob('*.json')))
     parser.add_argument('--manual-center', action='store_true', help='Use the manual reference route for comparison')
+    parser.add_argument('--manual-deformation', action='store_true', help='Use the preset deformation windows for comparison')
     parser.add_argument('--check-gradient', action='store_true')
     parser.add_argument('--planner', type=Path, default=ROOT/'build/formation_planner')
     args = parser.parse_args()
     config = json.loads((ROOT/'scenarios'/f'{args.scenario}.json').read_text())
     name = args.scenario + ('_manual' if args.manual_center else '')
-    directory = ROOT/'results'/name
+    directory = ROOT/'results'/(name if args.manual_deformation else name+'_auto')
     clearance_field = None
     if 'point_cloud' in config:
         columns = load_cloud(config, ROOT)
         if config['radius']+0.05 > 0.55:
             raise ValueError('Point-cloud search radius exceeds the clearance field')
         clearance_field = ClearanceField(columns, config['point_cloud']['voxel_size'], 0.55)
-    generate(config, directory, args.manual_center, clearance_field)
+    generate(config, directory, args.manual_center, clearance_field, args.manual_deformation)
     command = [str(args.planner.resolve()), str(directory)]
     if args.check_gradient:
         result = subprocess.run(command+['--check-gradient'], check=True, text=True, capture_output=True)

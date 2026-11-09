@@ -19,6 +19,8 @@ Visualization Manager:
     Background Color: 245; 247; 250
     Fixed Frame: world
     Frame Rate: 30
+  Tools:
+    - Class: rviz/MoveCamera
   Views:
     Current:
       Class: rviz/Orbit

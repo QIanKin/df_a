@@ -3,6 +3,7 @@
   <arg name="rviz" default="true"/>
   <arg name="rviz_config" default="$(eval {'mixed_course': 'formation_mixed.rviz', 'original_forest': 'formation_forest.rviz', 'forest_clearing': 'formation_forest.rviz'}.get(arg('scenario'), 'formation.rviz'))"/>
   <arg name="start_x" default="$(eval -18.0 if arg('scenario') in ['original_forest', 'forest_clearing'] else -10.0)"/>
+  <arg name="manual_deformation" default="false"/>
   <arg name="auto_start" default="true"/>
   <include file="$(find formation_ros)/launch/agent.launch">
     <arg name="id" value="0"/><arg name="x" value="$(eval arg('start_x') + 1.15470053837925)"/><arg name="y" value="0"/>
@@ -14,6 +15,7 @@
     <arg name="id" value="2"/><arg name="x" value="$(eval arg('start_x') - 0.577350269189626)"/><arg name="y" value="-1"/>
   </include>
   <node pkg="formation_ros" type="formation_demo.py" name="formation_demo" output="screen" required="true">
+    <param name="manual_deformation" value="$(arg manual_deformation)"/>
     <param name="scenario" value="$(arg scenario)"/>
     <param name="auto_start" value="$(arg auto_start)"/>
   </node>

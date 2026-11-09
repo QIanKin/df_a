@@ -2,7 +2,7 @@
 
 本模块针对已知静态地图中的三架同构无人机，实现集中式法向航点与共同分段时间优化。C++ 直接包含原仓库的 `poly_traj_utils.hpp` 和 `lbfgs.hpp`，复用 MINCO 与 L-BFGS。新增联合目标和水平法向参数化。
 
-Python 读取 JSON 场景，按配置生成中心路线和三机引导点，调用 C++ 求解器，再检查输出轨迹。中心路线可由场景给定或由 A* 搜索，变形区间由场景预设。
+Python 读取 JSON 场景，按配置生成中心路线和三机引导点，调用 C++ 求解器，再检查输出轨迹。中心路线可由场景给定或由 A* 搜索，默认用动态规划为整条中心路线选择队形参数 β。
 
 ## 编译与运行
 
@@ -22,13 +22,13 @@ python3 formation/run.py --scenario original_forest --check-gradient
 python3 formation/run.py --scenario forest_clearing --check-gradient
 ```
 
-运行目录为 `formation/results/<场景名>/`。
+自动变形的运行目录为 `formation/results/<场景名>_auto/`。
 
 | 文件 | 内容 |
 |---|---|
 | `preview.html` | 可独立打开的交互回放，支持暂停和拖动时间 |
 | `paths.svg` | 俯视路径图 |
-| `center_route.json` | 中心路线来源、航点与参考朝向 |
+| `center_route.json` | 中心路线来源、航点、参考朝向、β 序列和动态规划耗时 |
 | `polynomials.json` | 三机各段五次多项式的系数和持续时间 |
 | `trajectory.csv` | 同一物理时刻的三机位置、速度、加速度及编队参考 |
 | `metrics.json` | 数值验收结果 |
@@ -45,15 +45,15 @@ Python 场景工具使用标准库，可以直接使用系统 Python。ROS1 回�
 - `open` 为空旷环境，三角形共同前进。
 - `wide` 的通道宽 3.4 米，保持三角形通过。
 - `narrow` 的通道宽 1.4 米，提前由三角形转为纵队，通过后恢复。
-- `slalom` 有四面墙组成两个左右错开的 1.4 米窄口。中心路线默认由 A* 生成，两个窄口之间保持纵队，通过第二个窄口后恢复三角形。
+- `slalom` 有四面墙组成两个左右错开的 1.4 米窄口。中心路线默认由 A* 生成，在两个窄口前根据净空选择收拢程度。
 
 - `low_wall` 用两侧高墙夹住一面 0.85 米高的低墙。三机保持三角形，默认由三维 A* 搜索共同升降路线，越墙后降回 1 米。
 
-- `narrow_step` 的两侧高墙形成 1.4 米宽、5 米长的通道，0.85 米高的低墙横跨通道中央。编队按预设区间收拢成纵队，三维 A* 搜索共同升降路线。
+- `narrow_step` 的两侧高墙形成 1.4 米宽、5 米长的通道，0.85 米高的低墙横跨通道中央。三维 A* 搜索共同升降路线，动态规划选择窄道中的队形。
 
-- `mixed_course` 的中心起终点相距 42 米，九个盒体构成错位宽门、带低墙的窄道、悬空梁和第二处宽门低墙。三维 A* 决定升降，窄道变形区间预设。
+- `mixed_course` 的中心起终点相距 42 米，九个盒体构成错位宽门、带低墙的窄道、悬空梁和第二处宽门低墙。三维 A* 决定升降，动态规划选择队形。
 
-- `original_forest` 使用原仓库随机森林单机运行保存的 91,555 点快照。三机从中心 x=-18 米飞到 x=18 米，林中保持纵队，水平路线和共同高度由加权 A* 搜索。
+- `original_forest` 使用原仓库随机森林单机运行保存的 91,555 点快照。三机从中心 x=-18 米飞到 x=18 米，水平路线和共同高度由加权 A* 搜索，沿途根据净空收拢和展开。
 
 - `forest_clearing` 从同一原始点云派生 12 × 10 米的林间空地。队伍在空地中段恢复三角形，进入下一片树林前再收拢。
 
@@ -63,24 +63,30 @@ Python 场景工具使用标准库，可以直接使用系统 Python。ROS1 回�
 
 默认中心路线沿 x 轴从 -10 到 10 米。可用 `center_anchors` 指定一组 x 严格递增的 [x, y] 点。相邻点以五次曲线连接，编队朝向沿曲线水平切向旋转。
 
-设置 `center_search` 后，A* 使用其中的起点、终点和横向搜索范围。搜索状态包括平面位置和朝向，搜索边沿 x 正方向前进，并以连续的水平切向连接。每条边采样检查队伍中心和三架机的预期位置，代价兼顾路线长度、朝向变化和障碍净距。搜索失败时报告错误。后端仍按连续轨迹验收机间距、避障和运动上限。
+设置 `center_search` 后，A* 使用其中的起点、终点和横向搜索范围。搜索状态包括平面位置和朝向，搜索边沿 x 正方向前进，并以连续的水平切向连接。每条边采样检查队伍中心和固定模板的三架机位置，代价兼顾路线长度、朝向变化和障碍净距。自动模式下，场景的 `deform` 决定 A* 使用纵队模板还是三角形模板。实际 β 在中心路线确定后求解。
 
 在同一地图上复现手工中心路线可用：
 
 ```bash
-python3 formation/run.py --scenario slalom --manual-center --check-gradient
+python3 formation/run.py --scenario slalom --manual-center --manual-deformation --check-gradient
 ```
 
 手工对照输出到 `formation/results/slalom_manual/`。
 
-每个 `deformation_windows` 条目依次指定开始收拢、完全收拢、开始恢复、恢复完成的中心 x 位置。默认窄通道的区间为 [-7, -4, 4, 7]。
+## 自动队形安排
+
+动态规划默认把 β 从 0 到 1 分为十等份，每相邻航点最多改变 0.3，起终点均要求三角形。候选状态按变形程度和切换幅度平方计分。从终点回溯得到每站的 β。场景可用 `deformation_search` 修改 `divisions`、`max_step`、`shape_weight`、`switch_weight` 和 `clearance_margin`。默认额外预留 0.06 米障碍和机间净距。
+
+动态规划检查三机引导点与相邻引导点之间的同步直线过渡。固定中心路线无法安排安全队形时，程序报告无法到达的航点。通过这一步后仍需对 MINCO 生成的连续轨迹做验收。
+
+使用 `--manual-deformation` 可运行旧版作对照，输出目录为 `formation/results/<场景名>/`。旧版每个 `deformation_windows` 条目依次指定开始收拢、完全收拢、开始恢复、恢复完成的中心 x 位置。
 
 设置 `center_search.height_step` 后，A* 在位置和水平朝向之外搜索高度层，每条边可保持高度或升降一层。低墙场景采用 0.10 米高度步长，`height_bounds` 给出连续轨迹的验收上下限。A* 检查队伍中心和三架机在每条边上的净距，返回共同高度航点。MINCO 用共同分段时间生成连续轨迹。
 
 原先 1.00 → 1.60 → 1.00 米的手工参考仍可对照。此时 `climb.window` 指定开始升高、到达高处、开始下降、恢复原高度的中心 x 位置。
 
 ```bash
-python3 formation/run.py --scenario low_wall --manual-center --check-gradient
+python3 formation/run.py --scenario low_wall --manual-center --manual-deformation --check-gradient
 ```
 
 森林场景的起始中心 x 为 -18 米，其余预设为 -10 米。ROS 启动文件根据场景设置初始中心。自行调整起始中心、高度或边长时，也需更新仿真初始位置。
@@ -117,13 +123,32 @@ roslaunch formation_ros demo.launch scenario:=narrow
 
 如需手动触发，启动时加上 `auto_start:=false`，随后在加载了同一工作区的另一个容器终端执行 `rosservice call /formation/start "{}"`。无需窗口时可以加 `rviz:=false`。
 
-运行结束后，`formation/results/<场景名>/ros_execution.csv` 保存三机里程计，`ros_execution_metrics.json` 保存终点误差。用下列命令把里程计对齐到共同时间网格并核对误差、间距和障碍净距。
+如需对照旧变形窗口，启动时加 `manual_deformation:=true`。
+
+运行结束后，`formation/results/<场景名>_auto/ros_execution.csv` 保存三机里程计，`ros_execution_metrics.json` 保存终点误差。用下列命令把里程计对齐到共同时间网格并核对误差、间距和障碍净距。
 
 ```bash
-python3 formation/check_ros_execution.py formation/results/narrow
+python3 formation/check_ros_execution.py formation/results/narrow_auto
 ```
 
 该仿真一次性求解整段轨迹，按理想位置指令生成里程计。原来的 `playback_ros.py` 也可在单独的 ROS 会话中显示已有 CSV。
+
+### 容器内 RViz 操作
+
+`roslaunch formation_ros demo.launch scenario:=narrow` 默认在容器内打开 ROS Noetic 的 RViz。WSLg 把窗口显示到 Windows 桌面。工程配置已启用 RViz 自带的 **Move Camera** 工具。选中窗口顶部的 **Move Camera**，然后在中间的 3D 画面操作。
+
+| 操作 | 效果 |
+|---|---|
+| 左键拖动 | 围绕当前焦点旋转视角 |
+| 中键拖动，或 `Shift` 加左键拖动 | 平移视角 |
+| 滚轮 | 缩放视角 |
+| 左侧 `Displays` 中勾选 `Grid` 或 `Formation` | 显示网格，或显示障碍、三机和轨迹 |
+
+彩色球表示三架机的位置，彩色长线表示规划轨迹，连接三颗球的线表示当前队形。森林场景需要先完成规划才会显示障碍和飞机。规划结束后仍只有网格时，检查 `Fixed Frame` 是否为 `world`，以及 `Formation` 的话题是否为 `/formation/markers`。
+
+要重跑或换场景，在启动仿真的终端按 `Ctrl+C`，等它退出后重新执行 `roslaunch`。例如，`scenario:=forest_clearing` 用于观察在林间空地恢复三角形编队。
+
+若容器内 RViz 已启动，但 Windows 上不弹窗，同时 WSLg 的 `/mnt/wslg/weston.log` 反复出现 `rdp_allocate_shared_memory` 的 I/O 错误，先保存工作并结束正在运行的 WSL 任务，再在 **Windows PowerShell** 执行 `wsl --shutdown`。该命令会关闭所有 WSL 会话。之后重新打开 Ubuntu，进容器按原命令启动仿真。
 
 ## ROS 2 RViz2 回放
 
@@ -138,7 +163,7 @@ QT_QPA_PLATFORM=xcb rviz2 -d formation/formation_ros2.rviz
 
 ```bash
 source /opt/ros/lyrical/setup.bash
-python3 formation/playback_ros2.py formation/results/narrow --loop
+python3 formation/playback_ros2.py formation/results/narrow_auto --loop
 ```
 
 回放节点将三机记录按同一时间对齐，发布 `/formation/markers`。默认按记录速度播放，可用 `--speed 1.85` 加速。去掉 `--loop` 后播完停在终点。这条链路只需要 ROS 2 与已保存的记录，原规划和仿真仍在 Noetic 中运行。

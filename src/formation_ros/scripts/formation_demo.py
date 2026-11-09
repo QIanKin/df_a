@@ -26,7 +26,9 @@ class FormationDemo:
         self.scenario = rospy.get_param('~scenario', 'narrow')
         if self.scenario not in {path.stem for path in (self.root/'formation/scenarios').glob('*.json')}:
             raise ValueError('Unsupported scenario')
-        self.directory = self.root/'formation/results'/self.scenario
+        self.manual_deformation = rospy.get_param('~manual_deformation', False)
+        name = self.scenario if self.manual_deformation else self.scenario+'_auto'
+        self.directory = self.root/'formation/results'/name
         self.lock = threading.RLock()
         self.positions = {}
         self.started = False
@@ -78,6 +80,8 @@ class FormationDemo:
                 raise RuntimeError('Joint backend is missing. Build the formation_ros catkin package.')
             backend = Path(backends[0])
             command = [sys.executable, str(self.root/'formation/run.py'), '--scenario', self.scenario, '--planner', str(backend)]
+            if self.manual_deformation:
+                command.append('--manual-deformation')
             result = subprocess.run(command, capture_output=True, text=True, timeout=120)
             (self.directory/'ros_planning.log').write_text(result.stdout+result.stderr)
             if result.returncode:
