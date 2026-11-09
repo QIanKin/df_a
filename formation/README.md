@@ -83,6 +83,24 @@ python3 formation/check_ros_execution.py formation/results/narrow
 
 该仿真一次性求解整段轨迹，按理想位置指令生成里程计。原来的 `playback_ros.py` 也可在单独的 ROS 会话中显示已有 CSV。
 
+## ROS 2 RViz2 回放
+
+在 WSL 的 ROS 2 Lyrical 环境中，可以把上一步记录的 `ros_execution.csv` 直接在 RViz2 中播放。两个终端都从仓库根目录执行。第一个终端启动 RViz2。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+QT_QPA_PLATFORM=xcb rviz2 -d formation/formation_ros2.rviz
+```
+
+第二个终端启动回放。
+
+```bash
+source /opt/ros/lyrical/setup.bash
+python3 formation/playback_ros2.py formation/results/narrow --loop
+```
+
+回放节点将三机记录按同一时间对齐，发布 `/formation/markers`。默认按记录速度播放，可用 `--speed 1.85` 加速。去掉 `--loop` 后播完停在终点。这条链路只需要 ROS 2 与已保存的记录，原规划和仿真仍在 Noetic 中运行。
+
 ## 与原仓库的关系
 
 本模块位于独立 `formation/` 目录。原 ROS 规划器、单机启动流程和 MOCHA 源码继续作为对照。第一版采用与 MOCHA 一致的固定法向参数化，在新增集中式后端中联合三机变量。

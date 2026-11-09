@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Replay recorded formation odometry in ROS 2 RViz."""
+import argparse
+import csv
+import json
+import math
+import time
+from pathlib import Path
+
+import rclpy
+from geometry_msgs.msg import Point, TransformStamped
+from rclpy.utilities import remove_ros_args
+from tf2_ros import StaticTransformBroadcaster
+from visualization_msgs.msg import Marker, MarkerArray
+
+from check_ros_execution import interpolate
+
+
+COLORS = ((0.15, 0.38, 0.92), (0.02, 0.60, 0.40), (0.85, 0.45, 0.05))
+
+
+def load_recording(directory):
+    execution = json.loads((directory/'ros_execution_metrics.json').read_text())
+    if not execution['passed']:
+        raise ValueError('ROS execution failed its endpoint check')
+    config = json.loads((directory/'scenario.json').read_text())
+    duration = json.loads((directory/'metrics.json').read_text())['duration']
+    times, tracks = [[], [], []], [[], [], []]
+    with (directory/'ros_execution.csv').open(newline='') as source:
+        for row in csv.DictReader(source):
+            drone = int(row['drone'])
+            times[drone].append(float(row['stamp'])-execution['trajectory_start'])
+            tracks[drone].append([float(row[axis]) for axis in ('x', 'y', 'z')])
+    for ts in times:
+        if len(ts) < 2 or ts[0] > 0 or ts[-1] < duration or any(b <= a for a, b in zip(ts, ts[1:])):
+            raise ValueError('Incomplete or unordered ROS odometry')
+    return config, duration, times, tracks
+
+
+def marker(identifier, shape, color):
+    msg = Marker()
+    msg.header.frame_id = 'world'
+    msg.ns = 'formation'
+    msg.id, msg.type, msg.action = identifier, shape, Marker.ADD
+    msg.pose.orientation.w = 1.0
+    msg.color.r, msg.color.g, msg.color.b = color
+    msg.color.a = 1.0
+    return msg
+
+
+def point(coords):
+    return Point(x=coords[0], y=coords[1], z=coords[2])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('--speed', type=float, default=1.0)
+    parser.add_argument('--loop', action='store_true')
+    args = parser.parse_args(remove_ros_args()[1:])
+    if not math.isfinite(args.speed) or args.speed <= 0:
+        parser.error('--speed must be positive and finite')
+    config, duration, times, tracks = load_recording(args.directory)
+    rclpy.init()
+    ros_node = rclpy.create_node('formation_recording_playback')
+    publisher = ros_node.create_publisher(MarkerArray, '/formation/markers', 10)
+    broadcaster = StaticTransformBroadcaster(ros_node)
+    frame = TransformStamped()
+    frame.header.frame_id, frame.child_frame_id = 'world', 'formation_replay_origin'
+    frame.header.stamp = ros_node.get_clock().now().to_msg()
+    frame.transform.rotation.w = 1.0
+    broadcaster.sendTransform(frame)
+
+    static = []
+    for index, box in enumerate(config['boxes']):
+        wall = marker(100+index, Marker.CUBE, (0.38, 0.44, 0.52))
+        wall.pose.position = point([(box[a]+box[a+3])/2 for a in range(3)])
+        wall.scale.x, wall.scale.y, wall.scale.z = [box[a+3]-box[a] for a in range(3)]
+        static.append(wall)
+    drones = []
+    for i, color in enumerate(COLORS):
+        path = marker(200+i, Marker.LINE_STRIP, color)
+        path.scale.x = 0.04
+        path.points = [point(interpolate(times[i], tracks[i], duration*k/240)) for k in range(241)]
+        static.append(path)
+        drone = marker(i, Marker.SPHERE, color)
+        drone.scale.x = drone.scale.y = drone.scale.z = config['radius']*2
+        drones.append(drone)
+    outline = marker(10, Marker.LINE_STRIP, (0.17, 0.23, 0.31))
+    outline.scale.x = 0.035
+    caption = marker(11, Marker.TEXT_VIEW_FACING, (0.12, 0.20, 0.30))
+    caption.pose.position = point([-8.0, 4.0, 1.8])
+    caption.scale.z = 0.44
+    start = None
+
+    def publish():
+        nonlocal start
+        now = time.monotonic()
+        if start is None and publisher.get_subscription_count():
+            start = now+1.5
+        elapsed = max(0.0, now-start)*args.speed if start is not None else 0.0
+        if args.loop:
+            elapsed %= duration+2.0
+        elapsed = min(elapsed, duration)
+        positions = [point(interpolate(ts, track, elapsed)) for ts,track in zip(times, tracks)]
+        for drone, pos in zip(drones, positions):
+            drone.pose.position = pos
+        outline.points = positions+[positions[0]]
+        caption.text = f'Formation replay  {elapsed:04.1f} / {duration:.1f} s'
+        publisher.publish(MarkerArray(markers=static+drones+[outline, caption]))
+
+    ros_node.create_timer(1/30, publish)
+    try:
+        rclpy.spin(ros_node)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        pass
+    finally:
+        ros_node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

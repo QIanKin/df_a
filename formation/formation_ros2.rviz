@@ -1,0 +1,40 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Enabled: true
+      Name: Grid
+      Cell Size: 1
+      Plane Cell Count: 28
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: Formation
+      Topic:
+        Value: /formation/markers
+        Depth: 10
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+  Enabled: true
+  Global Options:
+    Background Color: 245; 247; 250
+    Fixed Frame: world
+    Frame Rate: 30
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 26
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 1
+      Pitch: 1.26
+      Yaw: 4.71
+Window Geometry:
+  Width: 1120
+  Height: 700
+  X: 0
+  Y: 0
