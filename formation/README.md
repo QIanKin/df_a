@@ -19,6 +19,7 @@ python3 formation/run.py --scenario low_wall --check-gradient
 python3 formation/run.py --scenario narrow_step --check-gradient
 python3 formation/run.py --scenario mixed_course --check-gradient
 python3 formation/run.py --scenario original_forest --check-gradient
+python3 formation/run.py --scenario forest_clearing --check-gradient
 ```
 
 运行目录为 `formation/results/<场景名>/`。
@@ -54,7 +55,9 @@ Python 场景工具使用标准库，可以直接使用系统 Python。ROS1 回�
 
 - `original_forest` 使用原仓库随机森林单机运行保存的 91,555 点快照。三机从中心 x=-18 米飞到 x=18 米，林中保持纵队，水平路线和共同高度由加权 A* 搜索。
 
-点云场景需要 NumPy，现有 Noetic 容器已具备。原始点云以 `maps/forest_cloud.csv.gz` 固定保存并核验 SHA256。程序把每个采样点所在的 0.10 米体素作为占据体素，合并竖向相连体素。A* 使用保守距离场，后端和验收仍针对这些体素的实际盒体边界计算净距。RViz 显示同一组占据体素。
+- `forest_clearing` 从同一原始点云派生 12 × 10 米的林间空地。队伍在空地中段恢复三角形，进入下一片树林前再收拢。
+
+点云场景需要 NumPy，现有 Noetic 容器已具备。原始点云以 `maps/forest_cloud.csv.gz` 固定保存并核验 SHA256。程序把每个采样点所在的 0.10 米体素作为占据体素，合并竖向相连体素。A* 使用保守距离场，后端和验收仍针对这些体素的实际盒体边界计算净距。RViz 显示同一组占据体素。`point_cloud.clearing` 可指定 [xmin, ymin, xmax, ymax]，加载时跳过中心在矩形内的竖向体素列，原始快照保持独立。
 
 在 `scenarios/*.json` 中修改盒状墙体范围、运动上限和安全尺寸。每个盒子由 `[xmin,ymin,zmin,xmax,ymax,zmax]` 表示。
 
@@ -110,7 +113,7 @@ source devel/setup.bash
 roslaunch formation_ros demo.launch scenario:=narrow
 ```
 
-支持 `scenario:=open`、`scenario:=wide`、`scenario:=narrow`、`scenario:=slalom`、`scenario:=low_wall`、`scenario:=narrow_step`、`scenario:=mixed_course` 和 `scenario:=original_forest`。启动后，`formation_ros` 调用 C++ 联合求解器，将通过验收的分段多项式发给原仓库的三个 `traj_server`。三条消息使用同一开始时间。三个 `poscmd_2_odom` 节点将位置指令转换为仿真里程计，RViz 根据里程计更新机体位置。`mixed_course` 默认使用能显示全程的 RViz 视图。
+支持 `scenario:=open`、`scenario:=wide`、`scenario:=narrow`、`scenario:=slalom`、`scenario:=low_wall`、`scenario:=narrow_step`、`scenario:=mixed_course`、`scenario:=original_forest` 和 `scenario:=forest_clearing`。启动后，`formation_ros` 调用 C++ 联合求解器，将通过验收的分段多项式发给原仓库的三个 `traj_server`。三条消息使用同一开始时间。三个 `poscmd_2_odom` 节点将位置指令转换为仿真里程计，RViz 根据里程计更新机体位置。`mixed_course` 默认使用能显示全程的 RViz 视图。
 
 如需手动触发，启动时加上 `auto_start:=false`，随后在加载了同一工作区的另一个容器终端执行 `rosservice call /formation/start "{}"`。无需窗口时可以加 `rviz:=false`。
 

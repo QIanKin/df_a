@@ -17,12 +17,21 @@ def load_cloud(config, root):
     size = cloud['voxel_size']
     if not math.isfinite(size) or size <= 0:
         raise ValueError('Invalid voxel size')
+    clearing = cloud.get('clearing')
+    if clearing is not None:
+        xmin,ymin,xmax,ymax = clearing
+        if not all(map(math.isfinite,clearing)) or xmin >= xmax or ymin >= ymax:
+            raise ValueError('Invalid point-cloud clearing')
     columns = defaultdict(set)
-    count = 0
+    count = removed = 0
     for row in csv.DictReader(io.StringIO(raw.decode('utf-8'))):
         x, y, z = (math.floor(float(row[axis])/size) for axis in ('x', 'y', 'z'))
-        columns[x, y].add(z)
         count += 1
+        # Remove complete vertical voxel columns within the clearing.
+        if clearing is not None and xmin <= (x+0.5)*size < xmax and ymin <= (y+0.5)*size < ymax:
+            removed += 1
+            continue
+        columns[x, y].add(z)
     if not columns:
         raise ValueError('Point-cloud snapshot is empty')
     boxes = []
@@ -37,6 +46,8 @@ def load_cloud(config, root):
     config['boxes'] = [*config['boxes'], *boxes]
     config['point_cloud'].update(points=count, voxels=sum(map(len, columns.values())),
                                  voxel_boxes=len(boxes))
+    if clearing is not None:
+        cloud['removed_points'] = removed
     return columns
 
 
