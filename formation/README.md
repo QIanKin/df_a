@@ -150,6 +150,20 @@ python3 formation/check_ros_execution.py formation/results/narrow_auto
 
 若容器内 RViz 已启动，但 Windows 上不弹窗，同时 WSLg 的 `/mnt/wslg/weston.log` 反复出现 `rdp_allocate_shared_memory` 的 I/O 错误，先保存工作并结束正在运行的 WSL 任务，再在 **Windows PowerShell** 执行 `wsl --shutdown`。该命令会关闭所有 WSL 会话。之后重新打开 Ubuntu，进容器按原命令启动仿真。
 
+### WSLg GPU 渲染
+
+若拖动视角时卡顿，可在仿真容器里加 `rviz:=false` 启动仿真，再从另一个 **WSL Ubuntu 终端**进入仓库根目录，单独打开 GPU 版 RViz。两处使用同一个场景名。
+
+```bash
+# 容器内
+roslaunch formation_ros demo.launch scenario:=forest_clearing rviz:=false
+
+# WSL Ubuntu，仓库根目录
+bash docker/rviz_gpu.sh forest_clearing
+```
+
+GPU 窗口通过正在运行的仿真容器连接 ROS。启动时会打印 `OpenGL renderer string: D3D12 (...)` 以确认硬件渲染。窗口关闭后，查看器容器自动退出。GPU 用于画面渲染，规划求解仍在 CPU 上运行。
+
 ## ROS 2 RViz2 回放
 
 在 WSL 的 ROS 2 Lyrical 环境中，可以把上一步记录的 `ros_execution.csv` 直接在 RViz2 中播放。两个终端都从仓库根目录执行。第一个终端启动 RViz2。
