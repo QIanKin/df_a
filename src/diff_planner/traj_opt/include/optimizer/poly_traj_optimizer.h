@@ -16,7 +16,7 @@ namespace diff_planner
   class ConstraintPoints
   {
   public:
-    int cp_size; // deformation points
+    int cp_size{0}; // deformation points
     Eigen::MatrixXd points;
     std::vector<std::vector<Eigen::Vector3d>> base_point; // The point at the statrt of the direction vector (collision point)
     std::vector<std::vector<Eigen::Vector3d>> direction;  // Direction vector, must be normalized.

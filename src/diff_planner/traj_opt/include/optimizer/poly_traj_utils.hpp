@@ -2,6 +2,7 @@
 
 #include "root_finder.hpp"
 
+#include <algorithm>
 #include <iostream>
 #include <cmath>
 #include <vector>
@@ -732,57 +733,34 @@ namespace poly_traj
         // banded width p/q are needed
         inline void create(const int &n, const int &p, const int &q)
         {
-            // In case of re-creating before destroying
-            destroy();
+            data.assign(static_cast<size_t>(n) * (p + q + 1), 0.0);
             N = n;
             lowerBw = p;
             upperBw = q;
-            int actualSize = N * (lowerBw + upperBw + 1);
-            ptrData = new double[actualSize];
-            std::fill_n(ptrData, actualSize, 0.0);
-            return;
-        }
-
-        inline void destroy()
-        {
-            if (ptrData != nullptr)
-            {
-                delete[] ptrData;
-                ptrData = nullptr;
-            }
-            return;
-        }
-
-        inline void operator=(const BandedSystem &bs)
-        {
-            ptrData = nullptr;
-            create(bs.N, bs.lowerBw, bs.upperBw);
-            memcpy(ptrData, bs.ptrData, N * (lowerBw + upperBw + 1) * sizeof(double));
         }
 
     private:
-        int N;
-        int lowerBw;
-        int upperBw;
-        double *ptrData = nullptr;
+        int N{0};
+        int lowerBw{0};
+        int upperBw{0};
+        std::vector<double> data;
 
     public:
         // Reset the matrix to zero
         inline void reset(void)
         {
-            std::fill_n(ptrData, N * (lowerBw + upperBw + 1), 0.0);
-            return;
+            std::fill(data.begin(), data.end(), 0.0);
         }
 
         // The band matrix is stored as suggested in "Matrix Computation"
         inline const double &operator()(const int &i, const int &j) const
         {
-            return ptrData[(i - j + upperBw) * N + j];
+            return data[(i - j + upperBw) * N + j];
         }
 
         inline double &operator()(const int &i, const int &j)
         {
-            return ptrData[(i - j + upperBw) * N + j];
+            return data[(i - j + upperBw) * N + j];
         }
 
         // This function conducts banded LU factorization in place
@@ -890,27 +868,10 @@ namespace poly_traj
 
     class MinJerkOpt
     {
-    public:
-        inline void operator=(const MinJerkOpt &mjo)
-        {
-            N = mjo.N;
-            headPVA = mjo.headPVA;
-            tailPVA = mjo.tailPVA;
-            T1 = mjo.T1;
-            A = mjo.A;
-            b = mjo.b;
-            T2 = mjo.T2;
-            T3 = mjo.T3;
-            T4 = mjo.T4;
-            T5 = mjo.T5;
-            gdC = mjo.gdC;
-        }
-        ~MinJerkOpt() { A.destroy(); }
-
     private:
-        int N;
-        Eigen::Matrix3d headPVA;
-        Eigen::Matrix3d tailPVA;
+        int N{0};
+        Eigen::Matrix3d headPVA{Eigen::Matrix3d::Zero()};
+        Eigen::Matrix3d tailPVA{Eigen::Matrix3d::Zero()};
         Eigen::VectorXd T1;
         BandedSystem A;
         Eigen::MatrixXd b;

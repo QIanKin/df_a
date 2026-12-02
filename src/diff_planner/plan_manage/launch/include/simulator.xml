@@ -10,6 +10,7 @@
     <arg name="min_dist"/>
     <arg name="odometry_topic"/>
     <arg name="drone_id"/>
+    <arg name="mapless_pointcloud" default="false" />
 
     <!-- <node pkg="so3_quadrotor_simulator" type="quadrotor_simulator_so3" name="drone_$(arg drone_id)_quadrotor_simulator_so3" output="screen">
         <param name="rate/odom" value="200.0"/>
@@ -65,11 +66,18 @@
         <param name="sensing_horizon" value="5.0" />
         <param name="sensing_rate" value="30.0"/>
         <param name="estimation_rate" value="30.0"/>
+        <param name="depth_surface_radius" value="0.07" type="double"/>
+        <param name="mapless_pointcloud" value="$(arg mapless_pointcloud)" type="bool"/>
+        <param name="ray_pixel_stride" value="4" type="int"/>
         <param name="map/x_size" value="$(arg map_size_x_)"/>
         <param name="map/y_size" value="$(arg map_size_y_)"/>
         <param name="map/z_size" value="$(arg map_size_z_)"/>
         <remap from="~global_map" to="/map_generator/global_cloud"/>
         <remap from="~odometry" to="/drone_$(arg drone_id)_$(arg odometry_topic)"/>
         <remap from="~pcl_render_node/cloud" to="/drone_$(arg drone_id)_pcl_render_node/cloud"/>
+        <remap from="~pcl_render_node/rays" to="/drone_$(arg drone_id)_pcl_render_node/rays"/>
+        <remap from="~pcl_render_node/first_return_cloud" to="/drone_$(arg drone_id)_pcl_render_node/first_return_cloud"/>
+        <remap from="~depth" to="/drone_$(arg drone_id)_pcl_render_node/depth"/>
+        <remap from="~camera_pose" to="/drone_$(arg drone_id)_pcl_render_node/camera_pose"/>
     </node>
 </launch>

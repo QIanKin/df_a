@@ -30,7 +30,7 @@ if(ENABLE_CUDA)
   find_package(Boost REQUIRED COMPONENTS system filesystem)
 
   find_package(catkin REQUIRED COMPONENTS
-      roscpp roslib cmake_modules cv_bridge image_transport pcl_ros sensor_msgs geometry_msgs nav_msgs quadrotor_msgs dynamic_reconfigure)
+      roscpp roslib std_msgs cmake_modules cv_bridge image_transport pcl_ros sensor_msgs geometry_msgs nav_msgs quadrotor_msgs dynamic_reconfigure)
   generate_dynamic_reconfigure_options(
     cfg/local_sensing_node.cfg
   )
@@ -67,7 +67,7 @@ if(ENABLE_CUDA)
 else(ENABLE_CUDA)
   find_package(Eigen3 REQUIRED)
   find_package(catkin REQUIRED COMPONENTS
-      roscpp roslib cmake_modules pcl_ros sensor_msgs geometry_msgs nav_msgs quadrotor_msgs)
+      roscpp roslib std_msgs cmake_modules pcl_ros sensor_msgs geometry_msgs nav_msgs quadrotor_msgs)
   
   catkin_package(
       DEPENDS Eigen
@@ -78,6 +78,9 @@ else(ENABLE_CUDA)
     SYSTEM 
     ${catkin_INCLUDE_DIRS}
     ${Eigen_INCLUDE_DIRS}.
+    # The mapless ray renderer shares the panoramic ray-grid contract header
+    # with plan_manage; keep one copy so sensor and planner cannot drift.
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../diff_planner/plan_manage/include
   )
 
   add_executable(

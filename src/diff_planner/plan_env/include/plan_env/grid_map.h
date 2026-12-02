@@ -152,6 +152,7 @@ public:
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
 private:
+  friend struct OfflineTeacherGrid;
   MappingParameters mp_;
   MappingData md_;
 

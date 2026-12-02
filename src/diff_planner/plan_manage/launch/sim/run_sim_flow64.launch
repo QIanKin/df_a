@@ -1,0 +1,25 @@
+<launch>
+    <!-- Source-built profile matching the latest 2 cm pure-pillar comparison. Simulation only. -->
+    <arg name="map_seed" default="-1" />
+    <arg name="pillar_count" default="80" />
+    <arg name="rviz" default="true" />
+    <arg name="turn_preview" default="true" />
+    <arg name="skip_rolling_coverage" default="true" />
+    <arg name="neural_inference_host" default="172.17.0.1" />
+    <arg name="neural_inference_port" default="18377" />
+
+    <include file="$(find diff_planner)/launch/sim/run_sim_single.launch">
+        <arg name="flow64_latest" value="true" />
+        <arg name="mapless_pointcloud" value="true" />
+        <arg name="map_seed" value="$(arg map_seed)" />
+        <arg name="pillar_count" value="$(arg pillar_count)" />
+        <arg name="ring_count" value="0" />
+        <arg name="pillar_center_spacing" value="2.0" />
+        <arg name="rviz" value="$(arg rviz)" />
+        <arg name="mapless_ray_history_max_age" value="1.5" />
+        <arg name="turn_preview" value="$(arg turn_preview)" />
+        <arg name="skip_rolling_coverage" value="$(arg skip_rolling_coverage)" />
+        <arg name="neural_inference_host" value="$(arg neural_inference_host)" />
+        <arg name="neural_inference_port" value="$(arg neural_inference_port)" />
+    </include>
+</launch>

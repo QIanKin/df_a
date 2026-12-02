@@ -2,11 +2,33 @@
 
 // Reuse Diff-Planner's ConstraintPoints, MINCO, trajectory, map and solver types.
 // The original optimizer implementation is not called or modified.
+#include <limits>
 #include <memory>
+#include <string>
 #include <optimizer/poly_traj_optimizer.h>
 
 namespace diff_planner
 {
+  struct TeacherAStarSegment
+  {
+    int entry_query{0}, exit_query{0};
+    std::vector<Eigen::Vector3d> path;
+    std::vector<std::pair<int, std::size_t>> plane_refs;
+  };
+
+  // Optional privileged-teacher diagnostics. These snapshots never change
+  // optimization variables, constraints, or state transitions.
+  struct TeacherOptimizerStage
+  {
+    std::string kind;
+    int solve_id{-1}, inner_id{-1}, result_code{0};
+    double stamp_sec{0.0}, source_stamp_sec{0.0};
+    poly_traj::Trajectory trajectory;
+    ConstraintPoints constraints_before, constraints_after;
+    std::vector<TeacherAStarSegment> astar_segments;
+    bool open_collision_interval{false};
+  };
+
   class Mocha3DOptimizer
   {
 
@@ -21,6 +43,8 @@ namespace diff_planner
 
     GridMap::Ptr grid_map_;
     AStar::Ptr a_star_;
+    bool mapless_mode_{false};
+    double mapless_sample_step_m_{0.05};
     poly_traj::MinJerkOpt jerkOpt_;
     SwarmTrajData *swarm_trajs_{NULL}; // Can not use shared_ptr and no need to free
     ConstraintPoints cps_;
@@ -52,10 +76,29 @@ namespace diff_planner
     double wei_feas_;                                             // feasibility weight
     double wei_sqrvar_;                                           // squared variance weight
     double wei_time_;                                             // time weight
+    double time_weight_scale_{1.0};
     double obs_clearance_, obs_clearance_soft_, swarm_clearance_; // safe distance
     double max_vel_, max_acc_, max_jer_, vel_tolerance_, acc_tolerance_;                          // dynamic limits
+    bool params_initialized_{false};
+    double mapless_ceiling_m_{-1.0}, mapless_ceiling_body_radius_{0.462351};
+    double mapless_center_floor_{-std::numeric_limits<double>::infinity()};
+    double mapless_route_ceiling_m_{std::numeric_limits<double>::infinity()};
 
     double t_now_;
+    bool teacher_stage_recording_{false}, teacher_stage_error_{false};
+    std::size_t teacher_stage_dropped_{0};
+    int teacher_solve_id_{-1}, teacher_inner_id_{-1};
+    std::vector<TeacherOptimizerStage> teacher_stages_;
+    std::vector<TeacherAStarSegment> teacher_astar_segments_;
+    bool teacher_open_collision_interval_{false};
+    std::vector<std::size_t> teacherPlaneCounts() const;
+    void recordTeacherAStarSegment(const std::pair<int, int> &interval,
+                                   const std::vector<Eigen::Vector3d> &path,
+                                   const std::vector<std::size_t> &before) noexcept;
+    void recordTeacherStage(const std::string &kind, int result_code,
+                            const poly_traj::Trajectory &trajectory,
+                            const ConstraintPoints &before, const ConstraintPoints &after,
+                            double source_stamp_sec = -1.0) noexcept;
 
   public:
     Mocha3DOptimizer() {}
@@ -66,12 +109,18 @@ namespace diff_planner
     /* set variables */
     void setParam(ros::NodeHandle &nh);
     void setEnvironment(const GridMap::Ptr &map);
+    void setMaplessMode(bool enabled, double sample_step_m = 0.05);
+    void setMaplessRouteCeiling(double center_z_max) { mapless_route_ceiling_m_ = center_z_max; }
     void setControlPoints(const Eigen::MatrixXd &points);
     void setSwarmTrajs(SwarmTrajData *swarm_trajs_ptr);
     void setDroneId(const int drone_id);
     void setIfTouchGoal(const bool touch_goal);
     void setConstraintPoints(ConstraintPoints cps);
     void setUseMultitopologyTrajs(bool use_multitopology_trajs);
+    void beginTeacherStageRecording(bool enabled);
+    const std::vector<TeacherOptimizerStage> &getTeacherStages() const { return teacher_stages_; }
+    bool teacherStageError() const { return teacher_stage_error_; }
+    std::size_t teacherStagesDropped() const { return teacher_stage_dropped_; }
 
     /* helper functions */
     inline const ConstraintPoints &getControlPoints(void) { return cps_; }
@@ -82,7 +131,7 @@ namespace diff_planner
     /* main planning API */
     bool optimizeTrajectory(const Eigen::MatrixXd &iniState, const Eigen::MatrixXd &finState,
                             const Eigen::MatrixXd &initInnerPts, const Eigen::VectorXd &initT,
-                            double &final_cost);
+                            double &final_cost, double time_weight_scale = 1.0);
 
     bool computePointsToCheck(poly_traj::Trajectory &traj, int id_end, PtsChk_t &pts_check);
 
@@ -101,6 +150,9 @@ namespace diff_planner
     std::vector<ConstraintPoints> distinctiveTrajs(vector<std::pair<int, int>> segments);
 
   private:
+    CHK_RET finelyCheckAndSetConstraintPointsImpl(std::vector<std::pair<int, int>> &segments,
+                                                 const poly_traj::MinJerkOpt &pt_data, bool first);
+    bool roughlyCheckConstraintPointsImpl();
     /* callbacks by the L-BFGS optimizer */
     static double costFunctionCallback(void *func_data, const double *x, double *grad, const int n);
 

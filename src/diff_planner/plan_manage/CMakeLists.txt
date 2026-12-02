@@ -13,6 +13,9 @@ find_package(catkin REQUIRED COMPONENTS
   roscpp
   std_msgs
   geometry_msgs
+  nav_msgs
+  quadrotor_msgs
+  sensor_msgs
   quadrotor_msgs
   plan_env
   path_searching
@@ -20,13 +23,14 @@ find_package(catkin REQUIRED COMPONENTS
   traj_utils
   message_generation
   cv_bridge
+  pcl_conversions
 )
 
 # catkin_package(CATKIN_DEPENDS message_runtime)
 catkin_package(
  INCLUDE_DIRS include
  LIBRARIES diff_planner
- CATKIN_DEPENDS plan_env path_searching traj_opt traj_utils 
+ CATKIN_DEPENDS plan_env path_searching traj_opt traj_utils geometry_msgs nav_msgs sensor_msgs cv_bridge pcl_conversions
 #  DEPENDS system_lib
 )
 
@@ -47,11 +51,11 @@ add_executable(diff_planner_node
 target_link_libraries(diff_planner_node 
   ${catkin_LIBRARIES}
   )
-#add_dependencies(diff_planner_node ${${PROJECT_NAME}_EXPORTED_TARGETS})
+add_dependencies(diff_planner_node ${catkin_EXPORTED_TARGETS})
 
 add_executable(traj_server src/traj_server.cpp)
 target_link_libraries(traj_server ${catkin_LIBRARIES})
-# add_dependencies(traj_server ${${PROJECT_NAME}_EXPORTED_TARGETS})
+add_dependencies(traj_server ${catkin_EXPORTED_TARGETS})
 # add_executable(monitor_node src/monitor_node.cpp)
 # target_link_libraries(monitor_node ${catkin_LIBRARIES})
 

@@ -1,6 +1,9 @@
 #include <iostream>
 #include <fstream>
 #include <vector>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 //include ros dep.
 #include <ros/ros.h>
 #include <message_filters/subscriber.h>
@@ -52,6 +55,8 @@ ros::Publisher pub_depth;
 ros::Publisher pub_color;
 ros::Publisher pub_pose;
 ros::Publisher pub_pcl_wolrd;
+ros::Publisher pub_planner_cloud;
+ros::Publisher pub_ray_cloud;
 
 sensor_msgs::PointCloud2 local_map_pcl;
 sensor_msgs::PointCloud2 local_depth_pcl;
@@ -71,6 +76,8 @@ Eigen::Quaterniond cam2world_quat;
 nav_msgs::Odometry _odom;
 
 double sensing_horizon, sensing_rate, estimation_rate; 
+bool mapless_pointcloud_mode = false;
+int ray_pixel_stride = 4;
 double _x_size, _y_size, _z_size;
 double _gl_xl, _gl_yl, _gl_zl;
 double _resolution, _inv_resolution;
@@ -148,7 +155,8 @@ void pubCameraPose(const ros::TimerEvent & event)
   //cout<<"pub cam pose"
   geometry_msgs::PoseStamped camera_pose;
   camera_pose.header = _odom.header;
-  camera_pose.header.frame_id = "/map";
+  if (camera_pose.header.frame_id.empty())
+    camera_pose.header.frame_id = "/map";
   camera_pose.pose.position.x = cam2world(0,3);
   camera_pose.pose.position.y = cam2world(1,3);
   camera_pose.pose.position.z = cam2world(2,3);
@@ -230,20 +238,39 @@ void render_pcl_world()
   Eigen::Vector4d pose_in_camera;
   Eigen::Vector4d pose_in_world;
   Eigen::Vector3d pose_pt;
-
-  for(int u = 0; u < width; u++)
-    for(int v = 0; v < height; v++){
+  const int stride = mapless_pointcloud_mode ? std::max(1, ray_pixel_stride) : 1;
+  const int ray_width = (width + stride - 1) / stride;
+  const int ray_height = (height + stride - 1) / stride;
+  pcl::PointCloud<pcl::PointXYZI> rayCloud;
+  if (mapless_pointcloud_mode)
+  {
+    rayCloud.width = static_cast<uint32_t>(ray_width);
+    rayCloud.height = static_cast<uint32_t>(ray_height);
+    rayCloud.is_dense = true;
+    rayCloud.points.resize(static_cast<size_t>(ray_width) * ray_height);
+  }
+  for(int u = 0; u < width; u += stride)
+    for(int v = 0; v < height; v += stride){
       float depth = depth_mat.at<float>(v,u);
-      
-      if(depth == 0.0)
-        continue;
-
-      pose_in_camera(0) = (u - cx) * depth / fx;
-      pose_in_camera(1) = (v - cy) * depth / fy;
-      pose_in_camera(2) = depth; 
+      const bool has_hit = std::isfinite(depth) && depth > 0.0f && depth <= sensing_horizon;
+      const float ray_depth = has_hit ? depth : static_cast<float>(sensing_horizon);
+      pose_in_camera(0) = (u - cx) * ray_depth / fx;
+      pose_in_camera(1) = (v - cy) * ray_depth / fy;
+      pose_in_camera(2) = ray_depth;
       pose_in_camera(3) = 1.0;
-      
       pose_in_world = cam2world * pose_in_camera;
+
+      if (mapless_pointcloud_mode)
+      {
+        const size_t ray_index = static_cast<size_t>(v / stride) * ray_width + u / stride;
+        pcl::PointXYZI &ray = rayCloud.points[ray_index];
+        ray.x = static_cast<float>(pose_in_world(0));
+        ray.y = static_cast<float>(pose_in_world(1));
+        ray.z = static_cast<float>(pose_in_world(2));
+        ray.intensity = has_hit ? 1.0f : 0.0f;
+      }
+      if (!has_hit)
+        continue;
 
       if( (pose_in_world.segment(0,3) - last_pose_world).norm() > sensing_horizon )
           continue; 
@@ -262,10 +289,24 @@ void render_pcl_world()
   localMap.is_dense = true;
 
   pcl::toROSMsg(localMap, local_map_pcl);
-  local_map_pcl.header.frame_id  = "/map";
+  const std::string output_frame = _odom.header.frame_id.empty() ? "world" : _odom.header.frame_id;
+  // In mapless mode, the planner checks that sensor clouds and odometry share
+  // one frame before sending inputs to the constraint network. These points
+  // are already transformed with cam2world from this odometry, so preserve
+  // that frame instead of labeling them as /map.
+  local_map_pcl.header.frame_id = mapless_pointcloud_mode ? output_frame : "/map";
   local_map_pcl.header.stamp     = last_odom_stamp;
 
   pub_pcl_wolrd.publish(local_map_pcl);
+  pub_planner_cloud.publish(local_map_pcl);
+  if (mapless_pointcloud_mode)
+  {
+    sensor_msgs::PointCloud2 ray_msg;
+    pcl::toROSMsg(rayCloud, ray_msg);
+    ray_msg.header.frame_id = output_frame;
+    ray_msg.header.stamp = last_odom_stamp;
+    pub_ray_cloud.publish(ray_msg);
+  }
 }
 
 void render_currentpose()
@@ -332,6 +373,8 @@ int main(int argc, char **argv)
   nh.getParam("sensing_horizon", sensing_horizon);
   nh.getParam("sensing_rate",    sensing_rate);
   nh.getParam("estimation_rate", estimation_rate);
+  nh.param("mapless_pointcloud", mapless_pointcloud_mode, mapless_pointcloud_mode);
+  nh.param("ray_pixel_stride", ray_pixel_stride, ray_pixel_stride);
 
   nh.getParam("map/x_size",     _x_size);
   nh.getParam("map/y_size",     _y_size);
@@ -361,6 +404,8 @@ int main(int argc, char **argv)
   pub_color = nh.advertise<sensor_msgs::Image>("colordepth",1000);
   pub_pose  = nh.advertise<geometry_msgs::PoseStamped>("camera_pose",1000);
   pub_pcl_wolrd = nh.advertise<sensor_msgs::PointCloud2>("rendered_pcl",1);
+  pub_planner_cloud = nh.advertise<sensor_msgs::PointCloud2>("pcl_render_node/cloud", 10);
+  pub_ray_cloud = nh.advertise<sensor_msgs::PointCloud2>("pcl_render_node/rays", 2);
 
   double sensing_duration  = 1.0 / sensing_rate;
   double estimate_duration = 1.0 / estimation_rate;

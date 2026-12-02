@@ -21,6 +21,7 @@ add_message_files(
   FILES
   DataDisp.msg
   PolyTraj.msg
+  ObservationTraj.msg
   MINCOTraj.msg
   )
   

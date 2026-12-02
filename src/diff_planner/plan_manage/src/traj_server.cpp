@@ -1,10 +1,16 @@
 #include <nav_msgs/Odometry.h>
+#include <geometry_msgs/PointStamped.h>
 #include <traj_utils/PolyTraj.h>
+#include <traj_utils/ObservationTraj.h>
 #include <optimizer/poly_traj_utils.hpp>
 #include <quadrotor_msgs/PositionCommand.h>
 #include <std_msgs/Empty.h>
 #include <visualization_msgs/Marker.h>
 #include <ros/ros.h>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <plan_manage/trajectory_execution_model.hpp>
 
 using namespace Eigen;
 
@@ -18,16 +24,23 @@ quadrotor_msgs::PositionCommand cmd;
 #define TURN_YAW_TO_CENTER_AT_END 0
 
 bool receive_traj_ = false;
+bool emergency_hold_active_ = false;
+bool emergency_hold_barrier_set_ = false;
+ros::Time emergency_hold_barrier_;
+ros::Time hold_yaw_stamp_;
+double hold_yaw_target_ = 0.0;
+double observation_look_yaw_ = std::numeric_limits<double>::quiet_NaN();
 boost::shared_ptr<poly_traj::Trajectory> traj_;
 double traj_duration_;
 ros::Time start_time_;
 int traj_id_;
 ros::Time heartbeat_time_(0);
-Eigen::Vector3d last_pos_;
+Eigen::Vector3d last_pos_ = Eigen::Vector3d::Zero();
 
 // yaw control
 double last_yaw_, last_yawdot_, slowly_flip_yaw_target_, slowly_turn_to_center_target_;
 double time_forward_;
+bool motion_aligned_yaw_{false};
 double yaw_custom_;
 bool receive_yaw_ = false;
 ros::Time receive_yaw_time_(0);
@@ -35,6 +48,41 @@ ros::Time receive_yaw_time_(0);
 void heartbeatCallback(std_msgs::EmptyPtr msg)
 {
   heartbeat_time_ = ros::Time::now();
+}
+
+void emergencyHoldCallback(const geometry_msgs::PointStampedConstPtr &msg)
+{
+  // Trajectory and hold messages travel on separate ROS topics. A trajectory
+  // published before this hold can arrive afterward; never let it restart the
+  // cancelled polynomial. Use receipt time as the conservative barrier.
+  const ros::Time receipt_time = ros::Time::now();
+  if (!emergency_hold_barrier_set_ || receipt_time > emergency_hold_barrier_)
+    emergency_hold_barrier_ = receipt_time;
+  emergency_hold_barrier_set_ = true;
+  const bool have_measured_position = msg && msg->header.stamp.toSec() > 0.0 &&
+      std::isfinite(msg->point.x) && std::isfinite(msg->point.y) &&
+      std::isfinite(msg->point.z);
+  if (have_measured_position)
+    last_pos_ = Eigen::Vector3d(msg->point.x, msg->point.y, msg->point.z);
+  emergency_hold_active_ = true;
+  receive_traj_ = false;
+  observation_look_yaw_ = std::numeric_limits<double>::quiet_NaN();
+  traj_id_ = 0;
+  last_yawdot_ = 0.0;
+  hold_yaw_stamp_ = ros::Time(0);
+  ROS_ERROR("[traj_server] Mapless emergency hold latched at %s; active polynomial cancelled",
+            have_measured_position ? "received position" : "last commanded position");
+}
+
+void holdYawCallback(const quadrotor_msgs::PositionCommandConstPtr &msg)
+{
+  const ros::Time now = ros::Time::now();
+  if (!emergency_hold_active_ || !msg || !std::isfinite(msg->yaw) ||
+      msg->header.stamp <= emergency_hold_barrier_ || msg->header.stamp <= hold_yaw_stamp_ ||
+      msg->header.stamp > now || (now - msg->header.stamp).toSec() > 0.2)
+    return;
+  hold_yaw_target_ = msg->yaw;
+  hold_yaw_stamp_ = msg->header.stamp;
 }
 
 void yawCallback(const quadrotor_msgs::PositionCommandPtr msg)
@@ -45,8 +93,17 @@ void yawCallback(const quadrotor_msgs::PositionCommandPtr msg)
   // std::cout << "Received yaw:  " << yaw_custom_ << std::endl;
 }
 
-void polyTrajCallback(traj_utils::PolyTrajPtr msg)
+void acceptPolyTraj(const traj_utils::PolyTraj &trajectory, double look_yaw)
 {
+  const auto *msg = &trajectory;
+  if (emergency_hold_barrier_set_ && msg->start_time <= emergency_hold_barrier_)
+  {
+    ROS_WARN_THROTTLE(1.0, "[traj_server] Rejected trajectory older than the emergency-hold barrier");
+    return;
+  }
+  if (receive_traj_ && msg->start_time <= start_time_ &&
+      (std::isfinite(look_yaw) || std::isfinite(observation_look_yaw_)))
+    return;
   if (msg->order != 5)
   {
     ROS_ERROR("[traj_server] Only support trajectory order equals 5 now!");
@@ -79,8 +136,23 @@ void polyTrajCallback(traj_utils::PolyTrajPtr msg)
   start_time_ = msg->start_time;
   traj_duration_ = traj_->getTotalDuration();
   traj_id_ = msg->traj_id;
+  observation_look_yaw_ = look_yaw;
 
+  emergency_hold_active_ = false;
   receive_traj_ = true;
+  if (std::isfinite(observation_look_yaw_))
+    ROS_INFO("[traj_server] Moving observation received: trajectory_id=%d yaw=%.3f", traj_id_, observation_look_yaw_);
+}
+
+void polyTrajCallback(const traj_utils::PolyTrajConstPtr &msg)
+{
+  acceptPolyTraj(*msg, std::numeric_limits<double>::quiet_NaN());
+}
+
+void observationTrajCallback(const traj_utils::ObservationTrajConstPtr &msg)
+{
+  if (std::isfinite(msg->look_yaw))
+    acceptPolyTraj(msg->trajectory, msg->look_yaw);
 }
 
 std::pair<double, double> calculate_yaw(double t_cur, Eigen::Vector3d &pos, double dt)
@@ -95,7 +167,11 @@ std::pair<double, double> calculate_yaw(double t_cur, Eigen::Vector3d &pos, doub
   double yaw_temp = dir.norm() > 0.1
                         ? atan2(dir(1), dir(0))
                         : last_yaw_;
-  if (receive_yaw_ && yaw_custom_ > -100.0)
+  if (motion_aligned_yaw_)
+    yaw_temp = diff_planner::executionMotionYaw(*traj_, t_cur, traj_duration_, last_yaw_);
+  if (std::isfinite(observation_look_yaw_))
+    yaw_temp = observation_look_yaw_;
+  else if (receive_yaw_ && yaw_custom_ > -100.0)
   { 
     if ((ros::Time::now() - receive_yaw_time_).toSec() < 0.5)
     {
@@ -107,50 +183,12 @@ std::pair<double, double> calculate_yaw(double t_cur, Eigen::Vector3d &pos, doub
     }
   }
 
-  double yawdot = 0;
-  double d_yaw = yaw_temp - last_yaw_;
-  if (d_yaw >= M_PI)
-  {
-    d_yaw -= 2 * M_PI;
-  }
-  if (d_yaw <= -M_PI)
-  {
-    d_yaw += 2 * M_PI;
-  }
-
-  const double YDM = d_yaw >= 0 ? YAW_DOT_MAX_PER_SEC : -YAW_DOT_MAX_PER_SEC;
-  const double YDDM = d_yaw >= 0 ? YAW_DOT_DOT_MAX_PER_SEC : -YAW_DOT_DOT_MAX_PER_SEC;
-  double d_yaw_max;
-  if (fabs(last_yawdot_ + dt * YDDM) <= fabs(YDM))
-  {
-    // yawdot = last_yawdot_ + dt * YDDM;
-    d_yaw_max = last_yawdot_ * dt + 0.5 * YDDM * dt * dt;
-  }
-  else
-  {
-    // yawdot = YDM;
-    double t1 = (YDM - last_yawdot_) / YDDM;
-    d_yaw_max = ((dt - t1) + dt) * (YDM - last_yawdot_) / 2.0;
-  }
-
-  if (fabs(d_yaw) > fabs(d_yaw_max))
-  {
-    d_yaw = d_yaw_max;
-  }
-  yawdot = d_yaw / dt;
-
-  double yaw = last_yaw_ + d_yaw;
-  if (yaw > M_PI)
-    yaw -= 2 * M_PI;
-  if (yaw < -M_PI)
-    yaw += 2 * M_PI;
-  yaw_yawdot.first = yaw;
-  yaw_yawdot.second = yawdot;
-
-  last_yaw_ = yaw_yawdot.first;
-  last_yawdot_ = yaw_yawdot.second;
-
-  yaw_yawdot.second = yaw_temp;
+  const auto state = diff_planner::executionYawStep(
+      {last_yaw_, last_yawdot_}, yaw_temp, std::max(1e-6, dt));
+  last_yaw_ = state.yaw;
+  last_yawdot_ = state.rate;
+  yaw_yawdot.first = state.yaw;
+  yaw_yawdot.second = state.rate; // yaw_dot is angular rate, never target angle
 
   return yaw_yawdot;
 }
@@ -184,6 +222,25 @@ void publish_cmd(Vector3d p, Vector3d v, Vector3d a, Vector3d j, double y, doubl
 
 void cmdCallback(const ros::TimerEvent &e)
 {
+  const double yaw_dt = e.last_real.isZero() ? 0.01 :
+      std::max(1e-6, std::min(0.05, (e.current_real - e.last_real).toSec()));
+  if (emergency_hold_active_)
+  {
+    // Keep issuing the last commanded position with zero derivatives so the
+    // downstream controller does not resume the uncertified polynomial.
+    const ros::Time now = ros::Time::now();
+    if (!hold_yaw_stamp_.isZero() && heartbeat_time_ <= now && hold_yaw_stamp_ <= now &&
+        (now - heartbeat_time_).toSec() < 0.5 && (now - hold_yaw_stamp_).toSec() < 0.2)
+    {
+      const auto yaw = diff_planner::executionYawStep({last_yaw_, last_yawdot_}, hold_yaw_target_, yaw_dt);
+      last_yaw_ = yaw.yaw;
+      last_yawdot_ = yaw.rate;
+    }
+    else
+      last_yawdot_ = 0.0;
+    publish_cmd(last_pos_, Vector3d::Zero(), Vector3d::Zero(), Vector3d::Zero(), last_yaw_, last_yawdot_);
+    return;
+  }
   /* no publishing before receive traj_ and have heartbeat */
   if (heartbeat_time_.toSec() <= 1e-5)
   {
@@ -200,7 +257,9 @@ void cmdCallback(const ros::TimerEvent &e)
     ROS_ERROR("[traj_server] Lost heartbeat from the planner, is it dead?");
 
     receive_traj_ = false;
+    last_yawdot_ = 0.0;
     publish_cmd(last_pos_, Vector3d::Zero(), Vector3d::Zero(), Vector3d::Zero(), last_yaw_, 0);
+    return;
   }
 
   double t_cur = (time_now - start_time_).toSec();
@@ -208,7 +267,8 @@ void cmdCallback(const ros::TimerEvent &e)
   Eigen::Vector3d pos(Eigen::Vector3d::Zero()), vel(Eigen::Vector3d::Zero()), acc(Eigen::Vector3d::Zero()), jer(Eigen::Vector3d::Zero());
   std::pair<double, double> yaw_yawdot(0, 0);
 
-  static ros::Time time_last = ros::Time::now();
+  // Use the control timer interval after a hold or settled endpoint. A long
+  // idle gap must not become one yaw integration step on the next trajectory.
 #if FLIP_YAW_AT_END or TURN_YAW_TO_CENTER_AT_END
   static bool finished = false;
 #endif
@@ -220,10 +280,9 @@ void cmdCallback(const ros::TimerEvent &e)
     jer = traj_->getJer(t_cur);
 
     /*** calculate yaw ***/
-    yaw_yawdot = calculate_yaw(t_cur, pos, (time_now - time_last).toSec());
+    yaw_yawdot = calculate_yaw(t_cur, pos, yaw_dt);
     /*** calculate yaw ***/
 
-    time_last = time_now;
     last_yaw_ = yaw_yawdot.first;
     last_pos_ = pos;
 
@@ -274,7 +333,6 @@ void cmdCallback(const ros::TimerEvent &e)
     }
 
     yaw_yawdot.first = last_yaw_;
-    time_last = time_now;
 
     publish_cmd(pos, vel, acc, jer, yaw_yawdot.first, yaw_yawdot.second);
   }
@@ -323,7 +381,6 @@ void cmdCallback(const ros::TimerEvent &e)
     }
 
     yaw_yawdot.first = last_yaw_;
-    time_last = time_now;
 
     publish_cmd(pos, vel, acc, jer, yaw_yawdot.first, yaw_yawdot.second);
   }
@@ -337,14 +394,18 @@ int main(int argc, char **argv)
   ros::NodeHandle nh("~");
 
   ros::Subscriber poly_traj_sub = nh.subscribe("planning/trajectory", 10, polyTrajCallback);
+  ros::Subscriber observation_traj_sub = nh.subscribe("observation_trajectory", 1, observationTrajCallback);
   ros::Subscriber yaw_sub = nh.subscribe("/planning/yaw", 10, yawCallback);
   ros::Subscriber heartbeat_sub = nh.subscribe("heartbeat", 10, heartbeatCallback);
+  ros::Subscriber emergency_hold_sub = nh.subscribe<geometry_msgs::PointStamped>("emergency_hold", 1, emergencyHoldCallback);
+  ros::Subscriber hold_yaw_sub = nh.subscribe("hold_yaw", 1, holdYawCallback);
   
   pos_cmd_pub = nh.advertise<quadrotor_msgs::PositionCommand>("/position_cmd", 50);
 
   ros::Timer cmd_timer = nh.createTimer(ros::Duration(0.01), cmdCallback);
 
   nh.param("traj_server/time_forward", time_forward_, -1.0);
+  nh.param("traj_server/motion_aligned_yaw", motion_aligned_yaw_, false);
   last_yaw_ = 0.0;
   last_yawdot_ = 0.0;
 

@@ -1,0 +1,7 @@
+{
+  "checkpoint_sha256": "e4d133a50facec3ae233f8ccb1b7d62f65942c54983606f64b2ca92dbc0f3c08",
+  "source_file": "best(6).ptrom (Colab download 2026-12-01 22:08)",
+  "model_contract": "trajectory_pointcloud_flow_route_plane_need_v1",
+  "status": "pilot simulation-only; navigation_validated=false; still being iterated by user",
+  "serving": "python -m learning.trajectory_constraints.inference_server --checkpoint <this file> --device cpu --allow-route-guidance-pilot"
+}

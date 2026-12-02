@@ -471,7 +471,9 @@ int main(int argc, char **argv)
 
   ros::Duration(0.5).sleep();
 
-  unsigned int seed = rd();
+  int requested_seed;
+  n.param("map/seed", requested_seed, -1);
+  const unsigned int seed = requested_seed < 0 ? rd() : static_cast<unsigned int>(requested_seed);
   // unsigned int seed = 3728542744;
   cout << "seed=" << seed << endl;
   eng.seed(seed);

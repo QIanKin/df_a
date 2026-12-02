@@ -8,6 +8,27 @@
     <arg name="init_y"/>
     <arg name="init_z"/>
     <arg name="flight_type" default="2"/>
+    <arg name="teacher_record_enabled" default="false" />
+    <arg name="teacher_stage_record_enabled" default="false" />
+    <arg name="teacher_scene_id" default="unspecified" />
+    <arg name="obstacle_inflation" default="0.1" />
+    <arg name="mapless_pointcloud" default="false" />
+    <arg name="mapless_no_return_is_free" default="false" />
+    <arg name="mapless_ceiling" default="-1.0" />
+    <arg name="mapless_filter_distant_planes" default="false" />
+    <arg name="mapless_prefer_learned_guidance" default="true" />
+    <arg name="mapless_geometry_detours" default="false" doc="Enable legacy geometric detours for ablation." />
+    <arg name="neural_inference_host" default="172.17.0.1" />
+    <arg name="neural_inference_port" default="18377" />
+    <arg name="neural_state_threshold" default="0.5" />
+    <arg name="neural_slot_threshold" default="0.5" />
+    <arg name="mapless_yaw_lookahead" default="1.0" />
+    <arg name="mapless_ray_history_max_age" default="0.65" />
+    <arg name="mapless_verification_horizon" default="2.0" />
+    <arg name="planning_horizon" default="7.5" />
+    <arg name="flow64_latest" default="false" />
+    <arg name="turn_preview" default="true" />
+    <arg name="skip_rolling_coverage" default="true" />
     <arg name="point_num" default="1"/>
     <arg name="target0_x" default="0.0"/>
     <arg name="target0_y" default="0.0"/>
@@ -29,6 +50,25 @@
     <!-- main algorithm params -->
     <include file="$(find diff_planner)/launch/include/advanced_param_sim.xml">
         <arg name="drone_id" value="$(arg drone_id)"/>
+        <arg name="teacher_record_enabled" value="$(arg teacher_record_enabled)" />
+        <arg name="teacher_stage_record_enabled" value="$(arg teacher_stage_record_enabled)" />
+        <arg name="teacher_scene_id" value="$(arg teacher_scene_id)" />
+        <arg name="obstacle_inflation" value="$(arg obstacle_inflation)" />
+        <arg name="flow64_latest" value="$(arg flow64_latest)" />
+        <arg name="turn_preview" value="$(arg turn_preview)" />
+        <arg name="skip_rolling_coverage" value="$(arg skip_rolling_coverage)" />
+        <arg name="mapless_pointcloud" value="$(arg mapless_pointcloud)" />
+        <arg name="mapless_no_return_is_free" value="$(arg mapless_no_return_is_free)" />
+        <arg name="mapless_ceiling" value="$(arg mapless_ceiling)"/>
+        <arg name="mapless_filter_distant_planes" value="$(arg mapless_filter_distant_planes)"/>
+        <arg name="mapless_prefer_learned_guidance" value="$(arg mapless_prefer_learned_guidance)"/>
+        <arg name="mapless_geometry_detours" value="$(arg mapless_geometry_detours)"/>
+        <arg name="neural_inference_host" value="$(arg neural_inference_host)" />
+        <arg name="neural_inference_port" value="$(arg neural_inference_port)" />
+        <arg name="neural_state_threshold" value="$(arg neural_state_threshold)" />
+        <arg name="neural_slot_threshold" value="$(arg neural_slot_threshold)" />
+        <arg name="mapless_ray_history_max_age" value="$(arg mapless_ray_history_max_age)" />
+        <arg name="mapless_verification_horizon" value="$(arg mapless_verification_horizon)" />
         <arg name="map_size_x_" value="$(arg map_size_x)"/>
         <arg name="map_size_y_" value="$(arg map_size_y)"/>
         <arg name="map_size_z_" value="$(arg map_size_z)"/>
@@ -51,7 +91,7 @@
         <arg name="max_acc" value="6.0" />
         <arg name="max_jer" value="20.0" />
         <!--always set to 1.5 times grater than sensing horizen-->
-        <arg name="planning_horizon" value="7.5" />
+        <arg name="planning_horizon" value="$(arg planning_horizon)" />
         <arg name="use_multitopology_trajs" value="false" />
         <!-- 1: use 2D Nav Goal to select goal  -->
         <!-- 2: use global waypoints below  -->
@@ -79,7 +119,8 @@
     <node pkg="diff_planner" name="drone_$(arg drone_id)_traj_server" type="traj_server" output="screen">
         <remap from="position_cmd" to="drone_$(arg drone_id)_planning/pos_cmd"/>
         <remap from="~planning/trajectory" to="drone_$(arg drone_id)_planning/trajectory"/>
-        <param name="traj_server/time_forward" value="1.0" type="double"/>
+        <param if="$(arg mapless_pointcloud)" name="traj_server/time_forward" value="$(arg mapless_yaw_lookahead)" type="double"/>
+        <param unless="$(arg mapless_pointcloud)" name="traj_server/time_forward" value="1.0" type="double"/>
     </node>
         <!-- monitor_node
     <node pkg="diff_planner" name="drone_$(arg drone_id)_monitor_node" type="monitor_node" output="screen">
@@ -94,10 +135,10 @@
         <arg name="init_y_" value="$(arg init_y)"/>
         <arg name="init_z_" value="$(arg init_z)"/>
         <arg name="odometry_topic" value="$(arg odom_topic)" />
+        <arg name="mapless_pointcloud" value="$(arg mapless_pointcloud)" />
     </include>
     <include file="$(find manual_take_over)/launch/take_over_drone.launch">
         <arg name="drone_id" value="$(arg drone_id)"/>
         <arg name="cmd_topic" value="drone_$(arg drone_id)_planning/pos_cmd"/>
     </include>
 </launch>
-    

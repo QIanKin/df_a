@@ -15,6 +15,7 @@
 #include <optimizer/poly_traj_optimizer.h>
 #include <plan_env/grid_map.h>
 #include <geometry_msgs/PoseStamped.h>
+#include <geometry_msgs/PointStamped.h>
 #include <quadrotor_msgs/GoalSet.h>
 #include <traj_utils/DataDisp.h>
 #include <plan_manage/planner_manager.h>
@@ -59,6 +60,28 @@ namespace diff_planner
     Eigen::Vector3d last_local_target_pos_;
     double last_target_change_time_;
     int replan_fail_count_;
+    // Mapless planning consumes at most one new point-cloud timestamp per
+    // solve. This prevents the 100 Hz FSM from repeating identical neural/MINCO
+    // calls and advancing the local target without new observations.
+    double last_mapless_plan_cloud_stamp_{0.0};
+    int mapless_look_retried_traj_id_{0};
+    double next_mapless_stationary_attempt_s_{0.0};
+    double mapless_restart_stamp_{0.0};
+    Eigen::Vector3d mapless_restart_position_{Eigen::Vector3d::Zero()};
+    bool mapless_short_recovery_pending_{false};
+    bool mapless_plan_attempted_{false};
+    bool mapless_yaw_scan_active_{false}, mapless_yaw_scan_attempted_{false};
+    double mapless_yaw_target_{0.0};
+    double odom_yaw_{std::numeric_limits<double>::quiet_NaN()};
+    Eigen::Vector3d mapless_yaw_scan_position_{Eigen::Vector3d::Zero()};
+    ros::Time mapless_yaw_scan_started_, mapless_yaw_settled_stamp_;
+    // Estimate the synchronous planning delay so a mapless replan can start
+    // from the active polynomial's predicted PVA near commit time. The
+    // manager still rechecks continuity against the actual commit timestamp.
+    double mapless_plan_latency_estimate_s_{0.25};
+    bool mapless_early_handoff_{false};
+    double mapless_handoff_observation_lead_s_{0.15};
+    double mapless_observation_retry_s_{0.0};
     static constexpr double TARGET_STUCK_THRESH = 0.3;  // Threshold for target movement below which it's considered "stuck"
     double TARGET_STUCK_TIME;                           // Default time threshold (seconds) for being considered stuck before reinitialization
     static constexpr int MAX_REPLAN_FAIL_COUNT = 10;    // Threshold for maximum optimization failure count
@@ -90,6 +113,8 @@ namespace diff_planner
     Eigen::Vector3d final_goal_;                             // goal state
     Eigen::Vector3d local_target_pt_, local_target_vel_; // local target state
     Eigen::Vector3d odom_pos_, odom_vel_, odom_acc_;     // odometry state
+    ros::Time odom_stamp_;
+    std::string odom_frame_id_;
     std::vector<Eigen::Vector3d> wps_;
 
     /* ROS utils */
@@ -97,6 +122,8 @@ namespace diff_planner
     ros::Timer exec_timer_, safety_timer_;
     ros::Subscriber waypoint_sub_, odom_sub_, trigger_sub_, broadcast_ploytraj_sub_, mandatory_stop_sub_;
     ros::Publisher poly_traj_pub_, data_disp_pub_, broadcast_ploytraj_pub_, heartbeat_pub_, ground_height_pub_;
+    ros::Publisher mapless_emergency_hold_pub_, mapless_hold_yaw_pub_, mapless_yaw_observation_pub_;
+    ros::Publisher mapless_observation_traj_pub_;
 
     /* state machine functions */
     void execFSMCallback(const ros::TimerEvent &e);
@@ -109,9 +136,13 @@ namespace diff_planner
     bool callEmergencyStop(Eigen::Vector3d stop_pos);
 
     /* local planning */
-    bool callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj);
+    bool callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj,
+                          double planned_switch_time = 0.0, bool observation_continuation = false);
     bool planFromGlobalTraj(const int trial_times = 1);
-    bool planFromLocalTraj(const int trial_times = 1);
+    bool planFromLocalTraj(const int trial_times = 1, bool observation_continuation = false);
+    bool beginMaplessPlanAttempt();
+    bool updateMaplessYawScan();
+    void publishLocalTrajectory();
 
     /* global trajectory */
     void waypointCallback(const geometry_msgs::PoseStampedPtr &msg);

@@ -30,6 +30,14 @@ public:
   { if (mocha_) mocha_->setParam(nh); else minco_->setParam(nh); }
   void setEnvironment(const GridMap::Ptr &map)
   { if (mocha_) mocha_->setEnvironment(map); else minco_->setEnvironment(map); }
+  void setMaplessMode(bool enabled, double sample_step_m = 0.05)
+  {
+    if (enabled && !mocha_)
+      throw std::invalid_argument("mapless point-cloud mode requires manager/trajectory_optimizer=mocha");
+    if (mocha_) mocha_->setMaplessMode(enabled, sample_step_m);
+  }
+  void setMaplessRouteCeiling(double center_z_max)
+  { if (mocha_) mocha_->setMaplessRouteCeiling(center_z_max); }
   void setSwarmTrajs(SwarmTrajData *trajs)
   { if (mocha_) mocha_->setSwarmTrajs(trajs); else minco_->setSwarmTrajs(trajs); }
   void setDroneId(int id)
@@ -40,6 +48,19 @@ public:
   { if (mocha_) mocha_->setConstraintPoints(points); else minco_->setConstraintPoints(points); }
   void setUseMultitopologyTrajs(bool enabled)
   { if (mocha_) mocha_->setUseMultitopologyTrajs(enabled); else minco_->setUseMultitopologyTrajs(enabled); }
+  void beginTeacherStageRecording(bool enabled)
+  {
+    if (enabled && !mocha_)
+      throw std::invalid_argument("teacher stage recording currently requires MOCHA");
+    if (mocha_) mocha_->beginTeacherStageRecording(enabled);
+  }
+  const std::vector<TeacherOptimizerStage> &getTeacherStages() const
+  {
+    static const std::vector<TeacherOptimizerStage> empty;
+    return mocha_ ? mocha_->getTeacherStages() : empty;
+  }
+  bool teacherStageError() const { return mocha_ && mocha_->teacherStageError(); }
+  std::size_t teacherStagesDropped() const { return mocha_ ? mocha_->teacherStagesDropped() : 0; }
 
   int get_cps_num_prePiece_()
   { return mocha_ ? mocha_->get_cps_num_prePiece_() : minco_->get_cps_num_prePiece_(); }
@@ -60,9 +81,9 @@ public:
   { return mocha_ ? mocha_->distinctiveTrajs(segments) : minco_->distinctiveTrajs(segments); }
   bool optimizeTrajectory(const Eigen::MatrixXd &start, const Eigen::MatrixXd &end,
                           const Eigen::MatrixXd &points, const Eigen::VectorXd &times,
-                          double &cost)
+                          double &cost, double time_weight_scale = 1.0)
   {
-    return mocha_ ? mocha_->optimizeTrajectory(start, end, points, times, cost)
+    return mocha_ ? mocha_->optimizeTrajectory(start, end, points, times, cost, time_weight_scale)
                   : minco_->optimizeTrajectory(start, end, points, times, cost);
   }
   bool computePointsToCheck(poly_traj::Trajectory &traj, int end, PtsChk_t &points)

@@ -1,4 +1,6 @@
 #include "optimizer/poly_traj_optimizer.h"
+#include "optimizer/trajectory_check_points.hpp"
+#include <cmath>
 
 using namespace std;
 
@@ -140,7 +142,7 @@ namespace diff_planner
   {
     poly_traj::Trajectory traj = pt_data.getTraj();
     Eigen::VectorXd durations = traj.getDurations();
-    const double RES = grid_map_->getResolution(), RES_2 = RES / 2;
+    const double RES = grid_map_->getResolution();
     double t_step = min(RES / max_vel_, durations.minCoeff() / max(cps_num_prePiece_, 1) / 1.5);
     double traj_duration = traj.getTotalDuration();
 
@@ -187,16 +189,48 @@ namespace diff_planner
       int id_cps_end, PtsChk_t &pts_check)
   {
     pts_check.clear();
+    if (!grid_map_ || cps_num_prePiece_ <= 0 || id_cps_end <= 0 ||
+        !std::isfinite(max_vel_) || max_vel_ <= 0.0)
+    {
+      ROS_ERROR("Invalid trajectory-check configuration");
+      return false;
+    }
+    const Eigen::VectorXd durations = traj.getDurations();
+    const double resolution = grid_map_->getResolution();
+    if (durations.size() <= 0 || !durations.allFinite() ||
+        (durations.array() <= 0.0).any() || !std::isfinite(resolution) || resolution <= 0.0 ||
+        static_cast<long long>(id_cps_end) >
+            static_cast<long long>(cps_num_prePiece_) * durations.size())
+    {
+      ROS_ERROR("Invalid trajectory-check dimensions, durations, or map resolution");
+      return false;
+    }
     pts_check.resize(id_cps_end);
-    const double RES = grid_map_->getResolution(), RES_2 = RES / 2;
-    Eigen::VectorXd durations = traj.getDurations();
+    const double RES = resolution, RES_2 = RES / 2;
     Eigen::VectorXd t_seg_start(durations.size() + 1);
     t_seg_start(0) = 0;
     for (int i = 0; i < durations.size(); ++i)
       t_seg_start(i + 1) = t_seg_start(i) + durations(i);
     const double DURATION = durations.sum();
+    if (!std::isfinite(DURATION))
+    {
+      ROS_ERROR("Invalid total trajectory duration");
+      return false;
+    }
     double t = 0.0, t_step = min(RES / max_vel_, durations.minCoeff() / max(cps_num_prePiece_, 1) / 1.5);
+    if (!std::isfinite(t_step) || t_step <= 0.0)
+    {
+      ROS_ERROR("Invalid trajectory-check time step");
+      pts_check.clear();
+      return false;
+    }
     Eigen::Vector3d pt_last = traj.getPos(0.0);
+    if (!pt_last.allFinite())
+    {
+      ROS_ERROR("Trajectory has a nonfinite starting position");
+      pts_check.clear();
+      return false;
+    }
     // pts_check[0].push_back(pt_last);
     int id_cps_curr = 0, id_piece_curr = 0;
 
@@ -204,32 +238,34 @@ namespace diff_planner
     {
       if (t > DURATION)
       {
-        if (touch_goal_ && pts_check.size() > 0)
+        if (touch_goal_ && hasCompleteFiniteCheckPointGroups(
+                               pts_check, static_cast<std::size_t>(id_cps_end), DURATION))
         {
-          while (pts_check.back().size() == 0)
-          {
-            pts_check.pop_back();
-          }
-
-          if (pts_check.size() <= 0)
-          {
-            ROS_ERROR("Failed to get points list to check (0x02). pts_check.size()=%d", (int)pts_check.size());
-            return false;
-          }
-          else
-          {
-            return true;
-          }
+          return true;
         }
         else
         {
-          ROS_ERROR("Failed to get points list to check (0x01). touch_goal_=%d, pts_check.size()=%d", touch_goal_, (int)pts_check.size());
+          ROS_ERROR("Incomplete trajectory-check groups at duration boundary. touch_goal_=%d, expected=%d, actual=%d",
+                    touch_goal_, id_cps_end, static_cast<int>(pts_check.size()));
           pts_check.clear();
           return false;
         }
       }
 
+      if (id_piece_curr < 0 || id_piece_curr >= durations.size() ||
+          id_cps_curr < 0 || id_cps_curr >= id_cps_end)
+      {
+        ROS_ERROR("Trajectory-check interval index is outside its configured range");
+        pts_check.clear();
+        return false;
+      }
       const double next_t_stp = t_seg_start(id_piece_curr) + durations(id_piece_curr) / cps_num_prePiece_ * ((id_cps_curr + 1) - cps_num_prePiece_ * id_piece_curr);
+      if (!std::isfinite(next_t_stp))
+      {
+        ROS_ERROR("Nonfinite trajectory-check boundary time");
+        pts_check.clear();
+        return false;
+      }
       if (t >= next_t_stp)
       {
         if (id_cps_curr + 1 >= cps_num_prePiece_ * (id_piece_curr + 1))
@@ -243,15 +279,35 @@ namespace diff_planner
       }
 
       Eigen::Vector3d pt = traj.getPos(t);
+      if (!pt.allFinite())
+      {
+        ROS_ERROR("Trajectory has a nonfinite sampled position at t=%.9f", t);
+        pts_check.clear();
+        return false;
+      }
       if (t < 1e-5 || pts_check[id_cps_curr].size() == 0 || (pt - pt_last).cwiseAbs().maxCoeff() > RES_2)
       {
         pts_check[id_cps_curr].emplace_back(std::pair<double, Eigen::Vector3d>(t, pt));
         pt_last = pt;
       }
 
-      t += t_step;
+      const double next_t = t + t_step;
+      if (!std::isfinite(next_t) || next_t <= t)
+      {
+        ROS_ERROR("Trajectory-check time failed to advance");
+        pts_check.clear();
+        return false;
+      }
+      t = next_t;
     }
 
+    if (!hasCompleteFiniteCheckPointGroups(
+            pts_check, static_cast<std::size_t>(id_cps_end), DURATION))
+    {
+      ROS_ERROR("Trajectory-check sampling ended with missing or invalid interval groups");
+      pts_check.clear();
+      return false;
+    }
     return true;
   }
 

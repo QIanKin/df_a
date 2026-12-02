@@ -2,6 +2,38 @@
 
 本仓库用于非凸 A 机器的真机飞行、定位、建图、规划和控制，也包含不连接硬件的 ROS 仿真环境。
 
+本分支增加了点云约束网络的 ROS 仿真入口。仓库提供一份可加载的 Flow64 单候选权重：网络给出绕障引导与约束平面，MOCHA 仍负责计算轨迹，规划器仍独立检查轨迹。标准启动默认保留 GridMap/A*；网络模式请按下文显式开启。最新的 2 cm Flow64 纯柱仿真使用独立的启动入口；普通单机和真机启动入口不启用这套配置。
+
+## 最新 Flow64 点云仿真（2 cm）
+
+先按下方 Docker 说明编译。然后打开两个终端。
+
+**Ubuntu 宿主机**：在装有 PyTorch 和 NumPy 的 Python 环境中，从仓库根目录启动推理：
+
+```bash
+python -m learning.trajectory_constraints.inference_server \
+  --checkpoint learning/trajectory_constraints/checkpoints/flow_best6_20261201.pt \
+  --device cpu --cpu-threads 4 --flow-route-candidates 1 \
+  --compact-route-queries --route-points-per-frame 512 --guidance-admission raw \
+  --host 172.17.0.1 --port 18377 --allow-route-guidance-pilot
+```
+
+看到 `flow matching route pilot` 和 `listening` 后继续。若 Docker 网桥地址不同，把下面两条命令的地址一起改为容器可以访问的宿主机地址。若推理和 ROS 运行在同一环境，两处都可使用 `127.0.0.1`。
+
+**ROS 容器**：在 `/Diff-Planner` 中执行：
+
+```bash
+cd /Diff-Planner
+source devel/setup.bash
+roslaunch diff_planner run_sim_flow64.launch map_seed:=24681357
+```
+
+在 RViz 用 `3D Nav Goal` 设置目标点。在 `map_seed` 填任意非负整数可指定地图；用 `map_seed:=-1` 可每次随机生成地图。用相同种子、柱数与目标点可复跑相同场景。
+
+此入口从仓库源码编译，使用 80 根柱、180° 水平视野、最长 1.5 秒的自适应观测历史、2 cm 机身净距、续飞接管和弯前减速试算。默认复现 20 组对照的实验组开关：关闭弯前试算用 `turn_preview:=false`。默认跳过**部分滑动窗口覆盖要求**，已知障碍和净距检查仍生效；用 `skip_rolling_coverage:=false` 恢复这项覆盖检查。弯前减速在该批试验中没有接管记录。
+
+用 `run_sim_single.launch` 可启动普通单机配置（默认 GridMap/A*，其网络模式的净距默认 10 cm）。权重哈希见 [模型说明](learning/trajectory_constraints/checkpoints/flow_best6_20261201.json)。2 cm 配置及权重仅用于仿真。
+
 ## 目录说明
 
 - `src/diff_planner`：Diff-Planner 规划、MOCHA 优化器、轨迹服务器和仿真节点。
