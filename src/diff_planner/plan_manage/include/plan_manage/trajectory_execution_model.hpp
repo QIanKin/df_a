@@ -2,15 +2,36 @@
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <stdexcept>
 namespace diff_planner {
 struct ExecutionYaw { double yaw{0.0}, rate{0.0}; };
+
+inline bool useLowSpeedHeading() {
+  static const bool enabled = [] {
+    const char *value = std::getenv("DF_YAW_LOW_SPEED_HEADING");
+    return value && value[0] == '1' && value[1] == '\0';
+  }();
+  return enabled;
+}
+
 // Point along horizontal motion. At a near-stationary launch use the
 // imminent displacement, and at a settled end keep the previous yaw.
 template <typename Trajectory>
 double executionMotionYaw(const Trajectory &traj, double t, double duration, double fallback_yaw)
 {
   const Eigen::Vector2d velocity = traj.getVel(t).template head<2>();
+  if (useLowSpeedHeading()) {
+    const double speed = velocity.norm();
+    const double heading_blend = std::max(0.0, std::min(1.0, (speed - 0.30) / 0.25));
+    const Eigen::Vector2d lookahead =
+        (traj.getPos(std::min(duration, t + 0.8)) - traj.getPos(t)).template head<2>();
+    const double stable_heading = lookahead.norm() >= 0.12
+        ? std::atan2(lookahead.y(), lookahead.x()) : fallback_yaw;
+    const double motion_heading = std::atan2(velocity.y(), velocity.x());
+    const double error = std::remainder(motion_heading - stable_heading, 2.0 * std::acos(-1.0));
+    return stable_heading + heading_blend * error;
+  }
   if (velocity.norm() >= 0.06)
     return std::atan2(velocity.y(), velocity.x());
   const Eigen::Vector2d ahead =

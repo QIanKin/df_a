@@ -3,10 +3,14 @@
     <arg name="map_seed" default="-1" />
     <arg name="pillar_count" default="80" />
     <arg name="rviz" default="true" />
+    <arg name="low_speed_heading" default="false" />
     <arg name="turn_preview" default="true" />
     <arg name="skip_rolling_coverage" default="true" />
     <arg name="neural_inference_host" default="172.17.0.1" />
     <arg name="neural_inference_port" default="18377" />
+
+    <!-- Keep the planner prediction and trajectory server on the same heading model. -->
+    <env name="DF_YAW_LOW_SPEED_HEADING" value="$(eval '1' if arg('low_speed_heading') else '0')" />
 
     <include file="$(find diff_planner)/launch/sim/run_sim_single.launch">
         <arg name="flow64_latest" value="true" />

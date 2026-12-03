@@ -32,6 +32,14 @@ roslaunch diff_planner run_sim_flow64.launch map_seed:=24681357
 
 此入口从仓库源码编译，使用 80 根柱、180° 水平视野、最长 1.5 秒的自适应观测历史、2 cm 机身净距、续飞接管和弯前减速试算。默认复现 20 组对照的实验组开关：关闭弯前试算用 `turn_preview:=false`。默认跳过**部分滑动窗口覆盖要求**，已知障碍和净距检查仍生效；用 `skip_rolling_coverage:=false` 恢复这项覆盖检查。弯前减速在该批试验中没有接管记录。
 
+**低速朝向（可选）**：重新编译后，在 ROS 容器里运行：
+
+```bash
+roslaunch diff_planner run_sim_flow64.launch map_seed:=35807292 low_speed_heading:=true
+```
+
+低速时，机头优先朝向已选轨迹接下来一小段的整体方向，避免几厘米的回摆引起急转。默认关闭。该开关只启用低速朝向，沿用本分支的规划与安全检查，不包含提前入弯或转速限制实验。
+
 用 `run_sim_single.launch` 可启动普通单机配置（默认 GridMap/A*，其网络模式的净距默认 10 cm）。权重哈希见 [模型说明](learning/trajectory_constraints/checkpoints/flow_best6_20261201.json)。2 cm 配置及权重仅用于仿真。
 
 ## 目录说明
