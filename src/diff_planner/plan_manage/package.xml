@@ -50,6 +50,9 @@
   <!--   <doc_depend>doxygen</doc_depend> -->
   <buildtool_depend>catkin</buildtool_depend>
   <build_depend>roscpp</build_depend>
+  <depend>message_filters</depend>
+  <depend>visualization_msgs</depend>
+  <depend>rosbag</depend>
   <build_depend>std_msgs</build_depend>
   <build_depend>plan_env</build_depend>
   <build_depend>traj_opt</build_depend>

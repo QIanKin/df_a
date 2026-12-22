@@ -1,7 +1,26 @@
+#include "sensor.hpp"
+// bb45b788e6efa0f4a7952a1d5bf71293f36af212893e17419eb32e8d1f1c2df8
+#include <optimizer/guide8_trace.hpp>
+// dc8566bb0aaefd7550b4b5342ac2fb99d416fca04c62339b7dae8858dfa05469
+#include "cache142.hpp"
+// 4deb209581abcdd162588adf56ce68829e75b2626be03510a2c9153de1932ac1
+
+#include <ros/ros.h>
+#include "fast.hpp"
+namespace {
+struct Timer130{
+ const char *tag;
+ ros::WallTime start;
+ explicit Timer130(const char *s):tag(s),start(ros::WallTime::now()){}
+ ~Timer130(){ROS_DEBUG("DF_BENCH stage=%s ms=%.6f",tag,(ros::WallTime::now()-start).toSec()*1000.);}
+};
+}
 #include <plan_manage/panoramic_ray_grid.hpp>
 // #include <fstream>
 #include <plan_manage/planner_manager.h>
 #include <thread>
+#include <chrono>
+#include "piece_plane_3d.hpp"
 #include <iomanip>
 #include <sstream>
 #include <algorithm>
@@ -13,22 +32,240 @@
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
 #include <pcl_conversions/pcl_conversions.h>
-#include <plan_manage/learned_constraint_inference.hpp>
+#include "inference.hpp"
+namespace diff_planner {
+inline GuideModel& localDirect(){
+  static GuideModel model([](){
+    std::string path;
+    if(!ros::NodeHandle("~").getParam("guide8_model",path) || path.empty())
+      throw std::runtime_error("Missing ~guide8_model");
+    return path;
+  }(),ros::NodeHandle("~").param<bool>("guide8_accepted",false));
+  return model;
+}
+}
 #include <plan_manage/mapless_constraint_admission.hpp>
 #include <plan_manage/mapless_activation_contract.hpp>
 #include <plan_manage/trajectory_altitude.hpp>
-#include <plan_manage/trajectory_execution_model.hpp>
+#include "shared.hpp"
+// 577558cd44f37a8bed50e647f44706d495116a0cda1f5ecea632ee3e18a74e97
 #include <plan_manage/mapless_observation_freshness.hpp>
 #include <plan_manage/observed_ring.hpp>
 #include "visualization_msgs/Marker.h" // zx-todo
 
-namespace diff_planner
-{
+#include "extra.hpp"
+#include <optimizer/guide8_track.hpp>
+
+namespace p124 {
+Eigen::Matrix3Xd refs;
+Eigen::VectorXd weight;
+}
+namespace diff_planner {
+using V=Eigen::Vector3d;
+static int configure(ConstraintPoints& cp,const std::vector<V>& cloud,const std::vector<V>& guide,bool multi,bool track){
+  using namespace p124;
+  int n=cp.points.cols(),added=0;
+  refs=cp.points;
+  weight=Eigen::VectorXd::Zero(n);
+  V start=cp.points.col(0),forward=cp.points.col(n-1)-start;
+  forward.z()=0;
+  forward.normalize();
+  std::vector<V> route{start};
+  for(const auto& g:guide) route.push_back(g);
+  for(int i=1;i<n-1;i++){
+    const V q=cp.points.col(i);
+    const double station=forward.dot(q-start);
+    for(size_t j=1;j<route.size();j++){
+      double a=forward.dot(route[j-1]-start),b=forward.dot(route[j]-start);
+      if(station<=a || station>b) continue;
+      refs.col(i)=route[j-1]+(station-a)/(b-a)*(route[j]-route[j-1]);
+      if(track) weight(i)=150.;
+      break;
+    }
+    if(!multi) continue;
+    // Seek separate visible patches. Keep the existing constraints even on disagreement.
+    std::vector<V> local;
+    for(const V& p:cloud) if((p-q).squaredNorm()<1.1*1.1) local.push_back(p);
+    const size_t original=cp.direction[i].size();
+    for(int attempt=0;attempt<6 && !local.empty() && cp.direction[i].size()<original+2;attempt++){
+      V hit=*std::min_element(local.begin(),local.end(),[&](const V& a,const V& b){
+        return (a-q).squaredNorm()<(b-q).squaredNorm();});
+      // Use the frozen fitter on this patch, with an extended search radius.
+      auto plane=df_plane_extra::fromObservedPatch(q,refs.col(i),local,std::hypot(.322,.322),.08,.02);
+      bool distinct=plane.valid;
+      if(distinct) for(auto& normal:cp.direction[i]) if(normal.dot(plane.normal)>.90) distinct=false;
+      if(distinct){
+        cp.direction[i].push_back(plane.normal);
+        cp.base_point[i].push_back(plane.base);
+        ++added;
+      }
+      local.erase(std::remove_if(local.begin(),local.end(),[&](const V& p){
+        return (p-hit).squaredNorm()<.30*.30;}),local.end());
+    }
+  }
+  return added;
+}
+
+
+
+
+// Continuous conservative test for arbitrary orientation of a cuboid.
+// Quintic minus its endpoint chord lies in the convex hull of the six
+// Bernstein differences. Only the four interior differences are nonzero.
+namespace sweep129 {
+using V = Eigen::Vector3d;
+struct Tube {
+  V a,d;
+  double error,dt;
+  template<class Piece> Tube(const Piece& p,double lo,double hi) {
+    const double h=hi-lo;dt=h;
+    a=p.getPos(lo);
+    const V b=p.getPos(hi);
+    d=b-a;
+    const V u=(p.getVel(lo)*h-d)/5.0, v=(d-p.getVel(hi)*h)/5.0;
+    const V w=2*u+p.getAcc(lo)*(h*h/20.0), z=2*v+p.getAcc(hi)*(h*h/20.0);
+    error=std::max({u.norm(),v.norm(),w.norm(),z.norm()})+1e-8;
+    if(!a.allFinite() || !d.allFinite() || !u.allFinite() || !v.allFinite() ||
+       !w.allFinite() || !z.allFinite()) error=INFINITY;
+  }
+  bool overlaps(const V& point,double radius) const {
+    const double square=d.squaredNorm();
+    const double t=square>0?std::min(1.,std::max(0.,(point-a).dot(d)/square)):0.;
+    return (point-a-t*d).squaredNorm() <= (radius+error)*(radius+error);
+  }
+};
+template<class Path,class Check>
+bool clear(const Path& path,double first,double last,Check test){
+  if(!std::isfinite(first)||!std::isfinite(last)||last<first||first<0)return false;
+  double offset=0;
+  for(int i=0;i<path.getPieceNum();++i){
+    const auto &p=path[i];
+    const double h=p.getDuration();
+    if(!(h>0 && std::isfinite(h)))return false;
+    const double lo=std::max(0.,first-offset), hi=std::min(h,last-offset);
+    if(lo<=hi){
+      const int n=std::max(1,int(std::ceil((hi-lo)/0.05)));
+      for(int j=0;j<n;++j){
+        const double a=lo+(hi-lo)*j/n, b=lo+(hi-lo)*(j+1)/n;
+        const Tube tube(p,a,b);
+        if(!std::isfinite(tube.error)||!test(tube,offset+a))return false;
+      }
+    }
+    offset+=h;
+    if(offset>=last)return true;
+  }
+  return offset+1e-8>=last && first<=offset;
+}
+}
+
+namespace sweep129 {
+struct Pose{
+  double t;
+  Eigen::Quaterniond q;
+  double rate;
+};
+// For slow turns, bound the whole interpolated box over each overlap
+// between the quintic chord interval and the verifier's orientation steps.
+inline bool risk(const Tube& tube,double start,const V& hit,const V& half,double gap,
+                 const std::vector<Pose>& poses){
+  const double radius=half.norm();
+  if(!tube.overlaps(hit,radius+gap))return false;
+  const double end=start+tube.dt;
+  if(poses.size()<2 || poses.front().t>start+1e-8 || poses.back().t<end-1e-8)return true;
+  for(size_t i=1;i<poses.size();++i){
+    const auto &a=poses[i-1],&b=poses[i];
+    const double left=std::max(a.t,start),right=std::min(end,b.t);
+    if(right<left)continue;
+    const double u=tube.dt>0 ? ((left+right)*0.5-start)/tube.dt : 0.;
+    const V delta=hit-(tube.a+u*tube.d);
+    const double travel=tube.error+(tube.dt>0 ? tube.d.norm()*(right-left)/(2*tube.dt) : 0.);
+    if(delta.norm()>radius+gap+travel)continue;
+    const double rate=std::max(std::abs(a.rate),std::abs(b.rate));
+    // At fast turns keep the arbitrary-orientation sphere. Else include
+    // all orientations on the SLERP arc plus a 20ms rate-based phase allowance.
+    if(rate>=1.5){
+      const auto mid=a.q.slerp(0.5,b.q);
+      const V local=mid.conjugate()*delta;
+      const double dz=std::max(0.,std::abs(local.z())-half.z());
+      const double dr=std::max(0.,local.head<2>().norm()-half.head<2>().norm());
+      const double tilt=2*radius*std::sin(.25*a.q.angularDistance(b.q));
+      if(std::hypot(dr,dz)<=gap+travel+tilt)return true;
+      continue;
+    }
+    const auto mid=a.q.slerp(0.5,b.q);
+    const double angle=a.q.angularDistance(b.q)*0.5+rate*0.02;
+    const double turn=2*radius*std::sin(0.5*std::min(angle,3.141592653589793));
+    const V local=mid.conjugate()*delta;
+    if((local.cwiseAbs()-half).cwiseMax(0.).norm()<=gap+travel+turn)return true;
+  }
+  return false;
+}
+}
+
+static bool guarded129(){
+  static const std::string a=std::getenv("DF_P129")?std::getenv("DF_P129"):"original";
+  if(a!="original" && a!="sweep")throw std::runtime_error("invalid P129 arm");
+  return a=="sweep";
+}
+static thread_local unsigned depth130=0;
+struct Outer130 {Outer130(){++depth130;} ~Outer130(){--depth130;}};
+struct Pose129 {
+  double t;
+  Eigen::Vector3d p;
+  Eigen::Quaterniond q;
+};
+static thread_local std::vector<Pose129>* capture129=nullptr;
+static const std::string& arm128(){
+  static const std::string a=std::getenv("DF_P128") ? std::getenv("DF_P128") : "joint";
+  if(a!="control" && a!="budget" && a!="view" && a!="joint")
+    throw std::runtime_error("invalid DF_P128");
+  return a;
+}
+// Shared between synchronous fallback calls on this planner callback thread.
+// Never emit heartbeats from a worker and never disable the execution watchdog.
+static thread_local double started128=-1.0, returned128=-1.0;
+static thread_local bool guard128=false;
+struct Guard128 {
+  bool saved;
+  explicit Guard128(bool active):saved(guard128){guard128=active;}
+  ~Guard128(){guard128=saved;}
+};
+struct Clock128 {
+  bool enabled;
+  ~Clock128(){ if(enabled) returned128=ros::WallTime::now().toSec(); }
+};
+static bool late128(){
+  return started128>=0 && ros::WallTime::now().toSec()-started128>0.38;
+}
+static bool active128(){return arm128()=="view" || arm128()=="joint";}
+static const std::string& p127_mode(){
+  static const std::string mode = std::getenv("DF_P127") ? std::getenv("DF_P127") : "both";
+  if(mode!="base" && mode!="rotate" && mode!="recover" && mode!="both")
+    throw std::runtime_error("invalid DF_P127");
+  return mode;
+}
+static bool p127_rotate(){
+  static const bool enabled=p127_mode()=="rotate" || p127_mode()=="both";
+  return enabled;
+}
+static bool p127_recover(){
+  static const bool enabled=p127_mode()=="recover" || p127_mode()=="both";
+  return enabled;
+}
+static char live_mode(){
+  static const std::string mode=std::getenv("DF_P125") ? std::getenv("DF_P125") : "C";
+  if(mode.size()!=1 || mode.find_first_not_of("ABCD")!=std::string::npos)
+    throw std::runtime_error("invalid P125 variant");
+  return mode[0];
+}
+
   namespace
   {
     constexpr double kInitialPolynomialDurationS = 2.0;
     thread_local bool trace_faster_braking_preview = false;
+    thread_local std::vector<Eigen::Vector3d> guide_audit_request_points;
     thread_local bool strict_resume_exit = false;
+    thread_local bool below_route_gate = false;
     constexpr double kShortRecoveryDistanceM = 0.85;
     constexpr double kShortRecoverySpeedMps = 0.65;
     constexpr double kDeferredRouteLifetimeS = 4.0;
@@ -66,72 +303,16 @@ namespace diff_planner
 
   void DiffPlannerManager::maplessRayCallback(const sensor_msgs::PointCloud2ConstPtr &msg)
   {
+Timer130 timer130("ray_history");
+
     if (!msg || msg->header.stamp.isZero() || msg->width < 2 || msg->height < 2)
       return;
-    const auto state_field = std::find_if(msg->fields.begin(), msg->fields.end(),
-        [](const sensor_msgs::PointField &field) { return field.name == "intensity"; });
-    if (state_field == msg->fields.end() ||
-        state_field->datatype != sensor_msgs::PointField::FLOAT32 || state_field->count != 1 ||
-        msg->point_step == 0 || msg->row_step < msg->width * msg->point_step ||
-        msg->data.size() < static_cast<std::size_t>(msg->row_step) * msg->height)
-    {
-      ROS_WARN_THROTTLE(2.0,
-          "Mapless ray cloud rejected: missing/invalid float32 intensity ray-state field or truncated rows");
-      return;
-    }
-    pcl::PointCloud<pcl::PointXYZI> cloud;
-    try
-    {
-      pcl::fromROSMsg(*msg, cloud);
-    }
-    catch (const std::exception &error)
-    {
-      ROS_WARN_THROTTLE(2.0, "Mapless ray cloud rejected: decode failed: %s", error.what());
-      return;
-    }
-    const std::size_t expected = static_cast<std::size_t>(msg->width) * msg->height;
-    if (cloud.points.size() != expected || cloud.width != msg->width || cloud.height != msg->height)
-    {
-      ROS_WARN_THROTTLE(2.0, "Mapless ray cloud rejected: organized dimensions do not match its samples");
-      return;
-    }
-
     ObservedRayFrame frame;
-    frame.stamp = msg->header.stamp.toSec();
-    frame.frame_id = msg->header.frame_id;
-    frame.width = msg->width;
-    frame.height = msg->height;
-    frame.rays.reserve(cloud.points.size());
-    for (const pcl::PointXYZI &point : cloud.points)
-    {
-      if (!std::isfinite(point.intensity))
-      {
-        ROS_WARN_THROTTLE(2.0, "Mapless ray cloud rejected: ray_state is nonfinite");
+    frame.stamp=msg->header.stamp.toSec();
+    frame.frame_id=msg->header.frame_id;
+    if(!fast156::decode(*msg,frame)){
+        ROS_WARN_THROTTLE(2.0,"P156 invalid or unsupported organized ray frame");
         return;
-      }
-      const int state = static_cast<int>(std::lround(point.intensity));
-      if (state < 0 || state > 2 || std::abs(point.intensity - state) > 0.05f)
-      {
-        ROS_WARN_THROTTLE(2.0, "Mapless ray cloud rejected: intensity must encode state 0/1/2, got %.3f",
-                          point.intensity);
-        return;
-      }
-      ObservedRay ray;
-      ray.state = static_cast<std::uint8_t>(state);
-      if (state != 2)
-      {
-        if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
-        {
-          ROS_WARN_THROTTLE(2.0, "Mapless ray cloud rejected: valid ray endpoint is nonfinite");
-          return;
-        }
-        ray.endpoint = {point.x, point.y, point.z};
-        if (state == 1)
-          frame.hits_by_x.push_back({Eigen::Vector3d(point.x, point.y, point.z), frame.rays.size()});
-        else
-          frame.has_no_return = true;
-      }
-      frame.rays.push_back(ray);
     }
     std::sort(frame.hits_by_x.begin(), frame.hits_by_x.end(),
         [](const ObservedRayFrame::Hit &a, const ObservedRayFrame::Hit &b) {
@@ -140,6 +321,7 @@ namespace diff_planner
     std::lock_guard<std::mutex> lock(neural_cloud_mutex_);
     if (!mapless_ray_history_.empty() && frame.stamp <= mapless_ray_history_.back()->stamp)
       return;
+    diag::log("ingest",msg->header.stamp.toNSec(),frame.hits_by_x.size());
     mapless_ray_history_.push_back(std::make_shared<const ObservedRayFrame>(std::move(frame)));
     const double newest_stamp = mapless_ray_history_.back()->stamp;
     // Keep enough organized scans for the configured TTL at normal simulator
@@ -150,6 +332,8 @@ namespace diff_planner
   }
   void DiffPlannerManager::maplessCommandCallback(const quadrotor_msgs::PositionCommandConstPtr &msg)
   {
+Timer130 timer130("yaw_input");
+
     if (!msg || !std::isfinite(msg->yaw) || !std::isfinite(msg->yaw_dot)) return;
     std::lock_guard<std::mutex> lock(neural_cloud_mutex_);
     if (msg->header.stamp.toSec() >= mapless_command_stamp_)
@@ -158,6 +342,29 @@ namespace diff_planner
       mapless_command_yaw_=msg->yaw;
       mapless_command_yaw_rate_=msg->yaw_dot;
     }
+  }
+
+  bool DiffPlannerManager::beginFiveFrameStartupReview(int trajectory_id, double now)
+  {
+    if (five_frame_review_id_ <= 0)
+      return false;
+    if (trajectory_id != five_frame_review_id_ || now > five_frame_review_deadline_)
+    {
+      ROS_INFO("DF_FIVE_REVIEW_EXPIRED old_id=%d active_id=%d",
+               five_frame_review_id_, trajectory_id);
+      five_frame_review_id_ = -1;
+      return false;
+    }
+    std::lock_guard<std::mutex> lock(neural_cloud_mutex_);
+    std::size_t fresh = 0;
+    for (auto it = neural_cloud_history_.rbegin(); it != neural_cloud_history_.rend(); ++it)
+      if (it->stamp < now && now - it->stamp <= 1.0 && ++fresh == 5)
+      {
+        five_frame_review_id_ = -1;
+        five_frame_review_active_ = true;
+        return true;
+      }
+    return false;
   }
 
   double DiffPlannerManager::latestMaplessCloudStamp() const
@@ -366,6 +573,9 @@ namespace diff_planner
 
   void DiffPlannerManager::neuralCloudCallback(const sensor_msgs::PointCloud2ConstPtr &msg)
   {
+diag::log("T3",msg->header.stamp.toNSec());
+Timer130 timer130("cloud_history");
+
     if (!msg || msg->header.stamp.isZero())
       return;
     pcl::PointCloud<pcl::PointXYZ> cloud;
@@ -387,6 +597,7 @@ namespace diff_planner
       if (std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z))
         frame.points.push_back({point.x, point.y, point.z});
     }
+    diag::log("T4",msg->header.stamp.toNSec(),frame.points.size());
     // Keep the full finite scan until the planning frame is known. The
     // training converter first rotates points into the plan-start yaw frame,
     // then casts to float32, sorts XYZ lexicographically and caps at 512.
@@ -395,12 +606,15 @@ namespace diff_planner
     if (!neural_cloud_history_.empty() && frame.stamp <= neural_cloud_history_.back().stamp)
       return;
     neural_cloud_history_.push_back(std::move(frame));
+    diag::log("T5",msg->header.stamp.toNSec());
     while (neural_cloud_history_.size() > 32)
       neural_cloud_history_.pop_front();
   }
 
   void DiffPlannerManager::neuralOdomCallback(const nav_msgs::OdometryConstPtr &msg)
   {
+Timer130 timer130("odom_input");
+
     if (!msg || msg->header.stamp.isZero())
       return;
     const auto &q = msg->pose.pose.orientation;
@@ -452,9 +666,19 @@ namespace diff_planner
       const poly_traj::Trajectory &initial, const Eigen::MatrixXd &constraint_points,
       const Eigen::Vector3d &origin, ConstraintPoints &constraints,
       std::vector<ConstraintPoints> &alternate_constraints,
-      const double plan_stamp_sec, const bool touch_goal, const double inference_deadline_sec)
+      std::vector<Eigen::Vector3d> &world_guide,
+      const double plan_stamp_sec, const bool touch_goal, const double inference_deadline_sec,
+      const bool cache_enabled, bool &guide_reused)
   {
+    guide_reused = false;
     alternate_constraints.clear();
+    world_guide.clear();
+    guide_audit_request_points.clear();
+    const char *audit_env = std::getenv("DF_GUIDE_AUDIT_MIN_CALL");
+    const char *plane_trial = "geometry3d";
+    const char *column_mode = std::getenv("DF_COLUMN_GUIDE");
+    const bool audit_request = (column_mode && std::strcmp(column_mode, "entry") == 0) || (audit_env && std::atoi(audit_env) > 0) ||
+        (plane_trial && (std::strcmp(plane_trial, "geometry") == 0 || std::strcmp(plane_trial, "geometry3d") == 0));
     constexpr double kMaxNetworkRequestSec = 0.12;
     if (ros::Time::now().toSec() >= inference_deadline_sec)
       return NeuralConstraintStatus::INFERENCE_ERROR;
@@ -497,8 +721,21 @@ namespace diff_planner
           frames.push_back(*it);
       }
     }
+    diag::ctx().net=diag::id();
+    for(auto& frame:frames) diag::log("T6",llround(frame.stamp*1e6));
+    diag::log("T7");
     const double odom_age = plan_stamp_sec - odom_stamp;
-    if (odom_age < 0.0 || odom_age > 0.2 || frames.size() != kFrames)
+    const char *first_frame = std::getenv("DF_TRIAL_FIRST_FRAME");
+    const char *startup_recheck = std::getenv("DF_STARTUP_PARTIAL_RECHECK");
+    const double startup_age = plan_stamp_sec - traj_.local_traj.start_time;
+    const bool allow_partial_recheck = startup_recheck && std::strcmp(startup_recheck, "1") == 0 &&
+        startup_trajectory_published_ && traj_.local_traj.traj_id == 1 &&
+        startup_age >= 0.0 && startup_age < 0.45;
+    const std::size_t minimum_frames = first_frame && std::strcmp(first_frame, "1") == 0 &&
+        !startup_trajectory_published_ ? 1 : (allow_partial_recheck ? 2 : kFrames);
+    if (allow_partial_recheck && frames.size() >= minimum_frames && frames.size() < kFrames)
+      ROS_INFO("DF_STARTUP_PARTIAL_RECHECK frames=%zu age_s=%.3f", frames.size(), startup_age);
+    if (odom_age < 0.0 || odom_age > 0.2 || frames.size() < minimum_frames)
     {
       ROS_WARN_THROTTLE(1.0, "Neural input unavailable: odom age %.3fs, causal cloud frames %zu/5",
                         odom_age, frames.size());
@@ -556,7 +793,8 @@ namespace diff_planner
     if (query != query_count)
       return NeuralConstraintStatus::INFERENCE_ERROR;
 
-    for (int frame_index = 0; frame_index < kFrames; ++frame_index)
+    ROS_INFO("DF_FIRST_FRAME_REQUEST frames=%zu/%d minimum=%zu", frames.size(), kFrames, minimum_frames);
+    for (std::size_t frame_index = 0; frame_index < frames.size(); ++frame_index)
     {
       const auto &frame = frames[frame_index];
       request.history_mask[frame_index] = 1;
@@ -570,26 +808,13 @@ namespace diff_planner
                                 static_cast<float>(-sine * dx + cosine * dy),
                                 static_cast<float>(world[2] - origin.z())});
       }
-      std::sort(local_points.begin(), local_points.end(), [](const auto &lhs, const auto &rhs) {
-        if (lhs[0] != rhs[0]) return lhs[0] < rhs[0];
-        if (lhs[1] != rhs[1]) return lhs[1] < rhs[1];
-        return lhs[2] < rhs[2];
-      });
-      std::vector<std::array<float, 3>> capped_points;
-      if (local_points.size() > kPoints)
-      {
-        capped_points.reserve(kPoints);
-        for (int i = 0; i < kPoints; ++i)
-        {
-          // Use exact integer division. The offline DFN3 packer uses the same rule.
-          const std::size_t index = static_cast<std::size_t>(i) * (local_points.size() - 1) / (kPoints - 1);
-          capped_points.push_back(local_points[index]);
-        }
+      double vx=request.trajectory[3],vy=request.trajectory[4];
+      if(std::hypot(vx,vy)<.15){
+        vx=request.trajectory[(query_count-1)*10]-request.trajectory[0];
+        vy=request.trajectory[(query_count-1)*10+1]-request.trajectory[1];
       }
-      else
-      {
-        capped_points.swap(local_points);
-      }
+      fast156::cap(local_points,vx,vy,p142::config().adaptive());
+      const auto& capped_points=local_points;
       for (std::size_t point_index = 0; point_index < capped_points.size(); ++point_index)
       {
         const auto &local = capped_points[point_index];
@@ -598,24 +823,73 @@ namespace diff_planner
         request.points[3 * target + 1] = local[1];
         request.points[3 * target + 2] = local[2];
         request.point_mask[target] = 1;
+        if (audit_request)
+          guide_audit_request_points.emplace_back(origin.x() + cosine * local[0] - sine * local[1],
+                                                  origin.y() + sine * local[0] + cosine * local[1],
+                                                  origin.z() + local[2]);
       }
     }
 
+    if (cache_enabled && cached_world_guide_.size() == 8)
+    {
+      const double age = plan_stamp_sec - cached_guide_stamp_;
+      const Eigen::Vector3d target = constraint_points.col(query_count - 1);
+      Eigen::Vector3d forward = target - origin;
+      forward.z() = 0.0;
+      const double remaining = forward.norm();
+      if (remaining > 0.75)
+        forward /= remaining;
+      const auto ahead = [&](const Eigen::Vector3d &point) {
+        return forward.dot(point - origin) > 0.25;
+      };
+      if (age >= 0.0 && age < 0.75 && cached_guide_touch_goal_ == touch_goal &&
+          (target - cached_guide_target_).norm() < (touch_goal ? 0.05 : 1.0) &&
+          (origin - cached_guide_origin_).norm() < 0.85 && remaining > 0.75 &&
+          std::count_if(cached_world_guide_.begin(), cached_world_guide_.end(), ahead) >= 3 &&
+          forward.dot(cached_world_guide_.back() - origin) >= 0.75)
+      {
+        constraints.resize_cp(query_count);
+        constraints.points = constraint_points;
+        world_guide = cached_world_guide_;
+        guide_reused = true;
+        ROS_INFO("DF_GUIDE_CACHE_HIT age_s=%.3f input_points=%zu", age, guide_audit_request_points.size());
+        return NeuralConstraintStatus::GUIDE_ONLY;
+      }
+      cached_world_guide_.clear();
+    }
+
+    diag::log("pack");
     LearnedConstraintResponse prediction;
     const ros::WallTime inference_start = ros::WallTime::now();
     const double network_budget_sec = std::min(kMaxNetworkRequestSec,
         inference_deadline_sec - ros::Time::now().toSec());
     if (network_budget_sec <= 0.0 ||
-        !requestLearnedConstraints(neural_inference_host_, neural_inference_port_, request,
-                                   prediction, network_budget_sec))
+        !inferDirect(localDirect(),request,prediction,network_budget_sec,
+          p164::Frame{plan_stamp_sec,traj_.global_traj.global_start_time,origin.x(),origin.y(),origin.z(),yaw,normalized_frame(odom_frame)}))
     {
-      ROS_WARN_THROTTLE(1.0, "Constraint model inference unavailable at %s:%d (budget %.1fms)",
-                        neural_inference_host_.c_str(), neural_inference_port_,
+      ROS_WARN_THROTTLE(1.0, "Guide8 local inference unavailable (budget %.1fms)",
                         std::max(0.0, network_budget_sec) * 1000.0);
       return NeuralConstraintStatus::INFERENCE_ERROR;
     }
     const double inference_ms = (ros::WallTime::now() - inference_start).toSec() * 1000.0;
+    diag::log("T13");
     ++neural_inference_calls_;
+    last_successful_cloud_frames_ = frames.size();
+    const char *path_trace = std::getenv("DF_HANDOFF_TRACE");
+    if (path_trace && std::strcmp(path_trace, "1") == 0 && prediction.route_guidance)
+    {
+      std::ostringstream line;
+      line << std::fixed << std::setprecision(3);
+      for (std::size_t i = 0; i < prediction.guide.size(); i += 3)
+      {
+        const double x = prediction.guide[i], y = prediction.guide[i + 1], z = prediction.guide[i + 2];
+        line << " " << origin.x() + cosine*x - sine*y << ","
+             << origin.y() + sine*x + cosine*y << "," << origin.z() + z;
+      }
+      ROS_INFO("DF_HANDOFF_GUIDE call=%llu score=%.3f points=%s",
+          static_cast<unsigned long long>(neural_inference_calls_), prediction.route_probability, line.str().c_str());
+    }
+
     const auto decode_route = [&](const LearnedConstraintRoute &prediction, ConstraintPoints &constraints) {
       constraints.resize_cp(query_count);
       constraints.points = constraint_points;
@@ -627,6 +901,7 @@ namespace diff_planner
         const bool propose_group = prediction.route_probability >= neural_state_threshold_;
         ROS_INFO("Route pilot: group_probability=%.3f threshold=%.3f proposed=%s inference=%.2fms",
                  prediction.route_probability, neural_state_threshold_, propose_group ? "yes" : "no", inference_ms);
+        below_route_gate = !propose_group;
         if (!propose_group)
           return NeuralConstraintStatus::NO_PROPOSAL;
       }
@@ -790,7 +1065,44 @@ namespace diff_planner
       return NeuralConstraintStatus::INFERENCE_ERROR;
     };
 
+    const char *guide_only_env = "1";
+    if (plane_trial && (std::strcmp(plane_trial, "geometry") == 0 || std::strcmp(plane_trial, "geometry3d") == 0) &&
+        guide_only_env && std::strcmp(guide_only_env, "1") == 0)
+    {
+      constraints.resize_cp(query_count);
+      constraints.points = constraint_points;
+      if (!prediction.route_guidance || !std::isfinite(prediction.route_probability) ||
+          prediction.guide.size() != 24 ||
+          !std::all_of(prediction.guide.begin(), prediction.guide.end(),
+                       [](const float value) { return std::isfinite(value); }))
+        return NeuralConstraintStatus::INFERENCE_ERROR;
+      if (prediction.route_probability < neural_state_threshold_)
+        return NeuralConstraintStatus::NO_PROPOSAL;
+      for (std::size_t i = 0; i < prediction.guide.size(); i += 3)
+      {
+        const double x = prediction.guide[i], y = prediction.guide[i + 1], z = prediction.guide[i + 2];
+        world_guide.emplace_back(origin.x() + cosine*x - sine*y,
+                                 origin.y() + sine*x + cosine*y, origin.z() + z);
+      }
+      if(diag::deep()){
+        std::ostringstream ss;ss<<std::setprecision(10);
+        for(auto& x:world_guide)ss<<x.x()<<","<<x.y()<<","<<x.z()<<",";
+        diag::log("guide",0,0,0,ss.str());
+      }
+      ROS_INFO("DF_GUIDES_ONLY_ACCEPT score=%.3f points=%zu", prediction.route_probability, world_guide.size());
+      return NeuralConstraintStatus::GUIDE_ONLY;
+    }
+
     auto status = decode_route(prediction, constraints);
+    if (status == NeuralConstraintStatus::CONSTRAINTS && prediction.route_guidance)
+    {
+      for (std::size_t i = 0; i < prediction.guide.size(); i += 3)
+      {
+        const double x = prediction.guide[i], y = prediction.guide[i+1], z = prediction.guide[i+2];
+        world_guide.emplace_back(origin.x() + cosine*x - sine*y,
+                                 origin.y() + sine*x + cosine*y, origin.z() + z);
+      }
+    }
     for (const auto &route : prediction.alternate_routes)
     {
       if (ros::Time::now().toSec() >= inference_deadline_sec)
@@ -813,6 +1125,9 @@ namespace diff_planner
     return status;
   }
 
+  thread_local const DiffPlannerManager::OpeningVerificationSnapshot *
+      DiffPlannerManager::opening_verification_snapshot_ = nullptr;
+
   bool DiffPlannerManager::verifyMaplessTrajectory(const poly_traj::Trajectory &trajectory,
                                                     const double start_time,
                                                     const double from_t,
@@ -828,8 +1143,12 @@ namespace diff_planner
                                                     const double braking_preview_s,
                                                     double look_yaw,
                                                     MaplessBrakingPreview *braking_preview,
-                                                    const bool preparing_candidate) const
+                                                    const bool preparing_candidate,
+                                                    double shared_observation_time) const
   {
+diag::Span check132("check","checked");
+Timer130 timer130(depth130?"verify_nested":"verify_external");
+
     if (observed_obstacle)
       *observed_obstacle = false;
     if (collision_witness)
@@ -850,6 +1169,7 @@ namespace diff_planner
         *failure = {reason, time, checked_through};
     };
     const auto reject = [&](const char *reason) {
+      diag::log("reject",check132.i,0,sample_time,reason);
       record_first_failure(reason, sample_time);
       ROS_WARN_THROTTLE(1.0, "Mapless point-cloud gate rejected: %s", reason);
       return false;
@@ -878,12 +1198,14 @@ namespace diff_planner
       Eigen::Quaterniond camera_orientation{Eigen::Quaterniond::Identity()};
       std::shared_ptr<const ObservedRayFrame> observation;
     };
-    const double now = ros::Time::now().toSec();
+    const auto *frozen = opening_verification_snapshot_;
+    const double now = frozen ? frozen->now : ros::Time::now().toSec();
     // For an active trajectory, start_time is its original activation time.
     // Use the current verification time so scans received while it is running
     // can refresh the checked prefix. For a future handoff, still require the
     // selected scan to remain fresh at that handoff time.
-    const double observation_reference_time = preparing_candidate ? now : std::max(now, start_time);
+    const double observation_reference_time = shared_observation_time >= 0.0
+        ? shared_observation_time : (preparing_candidate ? now : std::max(now, start_time));
     const ros::WallTime verification_start = ros::WallTime::now();
     double latest_ray_stamp = 0.0;
     double odom_stamp = 0.0, synchronized_odom_stamp = 0.0;
@@ -892,6 +1214,7 @@ namespace diff_planner
     Eigen::Quaterniond odom_orientation;
     std::string odom_frame;
     std::vector<RaySnapshot> ray_snapshots;
+    ray_snapshots.reserve(20);
     const char *adaptive_flag = std::getenv("DF_ADAPTIVE_HISTORY");
     const bool adaptive_history = adaptive_flag && std::strcmp(adaptive_flag, "1") == 0;
     constexpr double recent_history_s = 0.65;
@@ -900,23 +1223,29 @@ namespace diff_planner
     std::size_t older_snapshots = 0;
     {
       std::lock_guard<std::mutex> lock(neural_cloud_mutex_);
+      const auto &ray_history = frozen ? frozen->rays : mapless_ray_history_;
+      const auto &odom_history = frozen ? frozen->odometry : mapless_odom_history_;
+      const double snapshot_command_stamp = frozen ? frozen->command_stamp : mapless_command_stamp_;
+      const double snapshot_command_yaw = frozen ? frozen->command_yaw : mapless_command_yaw_;
+      const double snapshot_command_rate = frozen ? frozen->command_rate : mapless_command_yaw_rate_;
+      const bool have_odometry = frozen ? frozen->have_odometry : neural_have_odom_;
       if (trace)
       {
         *trace = MaplessVerificationTrace{};
         trace->now = now;
         trace->start_time = start_time;
-        trace->command_stamp = mapless_command_stamp_;
-        trace->command_yaw = mapless_command_yaw_;
-        trace->command_rate = mapless_command_yaw_rate_;
+        trace->command_stamp = snapshot_command_stamp;
+        trace->command_yaw = snapshot_command_yaw;
+        trace->command_rate = snapshot_command_rate;
         trace->emergency_hold = mapless_emergency_hold_latched_;
-        trace->ray_stamps.reserve(mapless_ray_history_.size());
-        for (const auto &ray : mapless_ray_history_)
+        trace->ray_stamps.reserve(ray_history.size());
+        for (const auto &ray : ray_history)
           trace->ray_stamps.push_back(ray->stamp);
-        trace->odom_stamps.reserve(mapless_odom_history_.size());
-        for (const auto &odom : mapless_odom_history_)
+        trace->odom_stamps.reserve(odom_history.size());
+        for (const auto &odom : odom_history)
           trace->odom_stamps.push_back(odom.stamp);
       }
-      if (mapless_ray_history_.empty() || mapless_odom_history_.empty() || !neural_have_odom_)
+      if (ray_history.empty() || odom_history.empty() || !have_odometry)
         return reject("missing ray cloud or odometry history");
 
       // Keep only short-lived ray scans and pair every scan with its nearest
@@ -926,14 +1255,15 @@ namespace diff_planner
       camera_to_body << 0.0, 0.0, 1.0,
                        -1.0, 0.0, 0.0,
                         0.0,-1.0, 0.0;
-      latest_ray_stamp = mapless_ray_history_.back()->stamp;
+      latest_ray_stamp = ray_history.back()->stamp;
       bool newest_snapshot_added = false;
-      for (auto ray_it = mapless_ray_history_.rbegin();
-           ray_it != mapless_ray_history_.rend(); ++ray_it)
+      for (auto ray_it = ray_history.rbegin();
+           ray_it != ray_history.rend(); ++ray_it)
       {
-        const bool is_newest = (ray_it == mapless_ray_history_.rbegin());
+        const bool is_newest = (ray_it == ray_history.rbegin());
         const ObservedRayFrame &observation = **ray_it;
         const double age_limit = is_newest ? mapless_observation_max_age_ : mapless_ray_history_max_age_;
+        if(diag::deep())diag::log("history",llround(observation.stamp*1e6),check132.i,observation_reference_time-observation.stamp);
         if (now < observation.stamp ||
             observation_reference_time < observation.stamp ||
             observation_reference_time - observation.stamp > age_limit)
@@ -944,7 +1274,7 @@ namespace diff_planner
           if (is_newest) return reject("newest organized ray cloud dimensions are invalid");
           continue;
         }
-        const auto nearest_odom = std::min_element(mapless_odom_history_.begin(), mapless_odom_history_.end(),
+        const auto nearest_odom = std::min_element(odom_history.begin(), odom_history.end(),
             [&observation](const ObservedPoseFrame &a, const ObservedPoseFrame &b) {
               return std::abs(a.stamp - observation.stamp) < std::abs(b.stamp - observation.stamp);
             });
@@ -999,12 +1329,16 @@ namespace diff_planner
         }
         ray_snapshots.push_back(std::move(snapshot));
       }
-      if (ray_snapshots.empty() || !newest_snapshot_added)
+    if(capture129 || diag::deep()){
+        std::ostringstream ss;for(auto& a:ray_snapshots)ss<<llround(a.stamp*1e6)<<",";
+        diag::log("rays",capture129!=nullptr,diag::id(),from_t,ss.str());
+      }
+    if (ray_snapshots.empty() || !newest_snapshot_added)
         return reject("no fresh ray cloud is synchronized with odometry");
 
       // Use the newest odometry state for the PVA continuity check, while the
       // synchronized odometry above supplies the ray-cloud sensor origin.
-      const ObservedPoseFrame &latest_odom = mapless_odom_history_.back();
+      const ObservedPoseFrame &latest_odom = odom_history.back();
       odom_stamp = latest_odom.stamp;
       odom_frame = latest_odom.frame_id;
       const auto &odom = latest_odom.pose;
@@ -1015,9 +1349,9 @@ namespace diff_planner
       odom_velocity = Eigen::Vector3d(latest_odom.linear_velocity_world[0],
                                       latest_odom.linear_velocity_world[1],
                                       latest_odom.linear_velocity_world[2]);
-      command_stamp = mapless_command_stamp_;
-      command_yaw = mapless_command_yaw_;
-      command_rate = mapless_command_yaw_rate_;
+      command_stamp = snapshot_command_stamp;
+      command_yaw = snapshot_command_yaw;
+      command_rate = snapshot_command_rate;
     }
 
     auto normalized_frame = [](std::string frame) {
@@ -1150,9 +1484,46 @@ namespace diff_planner
       const Eigen::Vector3d local = rotation.transpose() * offset;
       return (local.cwiseAbs() - body_half_extents).cwiseMax(0.0).norm();
     };
-    const auto first_blocking_return = [&](const Eigen::Vector3d &center, const Eigen::Matrix3d &rotation,
+
+    using NearbyHit = ObservedRayFrame::Hit;
+    std::vector<std::vector<const NearbyHit*>> nearby;
+    Eigen::Vector3d cache_center = Eigen::Vector3d::Zero();
+    const auto uncached156 = [&](const Eigen::Vector3d &center, const Eigen::Matrix3d &rotation,
                                           double &distance, bool include_boundary = false) -> const Eigen::Vector3d * {
       const double radius = body_radius + mapless_clearance_;
+      if (p127_rotate()) {
+        constexpr double drift = 0.14;
+        if (nearby.empty() || (center-cache_center).squaredNorm() > drift*drift) {
+          nearby.resize(ray_snapshots.size());
+          cache_center=center;
+          const double reach=radius+drift+1e-7;
+          for (size_t i=0; i<nearby.size(); ++i) {
+            auto &list=nearby[i];
+            list.clear();
+            const auto &hits=ray_snapshots[i].observation->hits_by_x;
+            auto it=std::lower_bound(hits.begin(),hits.end(),center.x()-reach,
+                [](const NearbyHit &h,double x){return h.position.x()<x;});
+            for (; it!=hits.end() && it->position.x()<=center.x()+reach; ++it)
+              if ((it->position-center).squaredNorm()<=reach*reach)
+                list.push_back(&*it);
+          }
+        }
+        for (const auto &list : nearby) {
+          const NearbyHit *first=nullptr;
+          for (const auto *hit : list) {
+            if (first && hit->ray_order > first->ray_order) continue;
+            if ((hit->position-center).squaredNorm() > radius*radius+1e-9) continue;
+            const double g=body_clearance(hit->position,center,rotation);
+            if (std::isnan(g) || g<=0.0 || g<mapless_clearance_ ||
+                (include_boundary && g==mapless_clearance_)) {
+              first=hit;
+              distance=g;
+            }
+          }
+          if (first) return &first->position;
+        }
+        return nullptr;
+      }
       const double lower = std::nextafter(center.x() - radius, -std::numeric_limits<double>::infinity());
       const double upper = std::nextafter(center.x() + radius, std::numeric_limits<double>::infinity());
       for (const RaySnapshot &snapshot : ray_snapshots)
@@ -1179,6 +1550,11 @@ namespace diff_planner
       }
       return nullptr;
     };
+    fast156::LastHit last156;
+    const auto first_blocking_return = [&](const Eigen::Vector3d& center,const Eigen::Matrix3d& rotation,
+        double& distance,bool include_boundary=false){
+        return last156.query(center,rotation,distance,include_boundary,uncached156);
+    };
     if (check_initial_state)
     {
       // A permitted tracking error in PVA does not waive clearance around
@@ -1189,6 +1565,35 @@ namespace diff_planner
         return reject_obstacle("first-return point violates measured-body clearance");
     }
 
+
+    // The same immutable hit snapshots as the original verifier. No map truth.
+    if(capture129) ROS_INFO("P130_SEED yaw=%.8f rate=%.8f age=%.6f",predicted_yaw.yaw,predicted_yaw.rate,now-command_stamp);
+    double unsafe129=from_t;
+    std::vector<sweep129::Pose> turns129;
+    if(guarded129())turns129.reserve(40);
+    auto clear129=[&](const poly_traj::Trajectory& path,double begin,double finish,bool braking) {
+      const double radius=body_radius+mapless_clearance_;
+      return sweep129::clear(path,begin,finish,[&](const sweep129::Tube& tube,double t){
+        const double x=tube.a.x(),end=x+tube.d.x();
+        const double lo=std::min(x,end)-radius-tube.error,hi=std::max(x,end)+radius+tube.error;
+        for(const auto& snap:ray_snapshots){
+          const auto &hits=snap.observation->hits_by_x;
+          auto it=std::lower_bound(hits.begin(),hits.end(),lo,
+            [](const NearbyHit& h,double bound){return h.position.x()<bound;});
+          for(;it!=hits.end() && it->position.x()<=hi;++it){
+            const auto& p=it->position;
+            if(std::abs(p.y()-tube.a.y())>radius+tube.error+std::abs(tube.d.y()) ||
+               std::abs(p.z()-tube.a.z())>radius+tube.error+std::abs(tube.d.z())) continue;
+            if(braking ? tube.overlaps(p,radius) : sweep129::risk(tube,t,p,body_half_extents,mapless_clearance_,turns129)){
+              unsafe129=t;
+              ROS_INFO("DF_P129_BLOCK t=%.5f hit=%.4f,%.4f,%.4f",t,p.x(),p.y(),p.z());
+              return false;
+            }
+          }
+        }
+        return true;
+      });
+    };
     enum class RayCheck { CLEAR, BLOCKED, UNKNOWN, OUT_OF_FOV };
     struct RaySupportDiagnostics
     {
@@ -1207,15 +1612,18 @@ namespace diff_planner
       int invalid_rays{0};
       int occluded_rays{0};
       int blocking_hits{0};
+      Eigen::Vector3d first_return{Eigen::Vector3d::Zero()};
       int clear_rays{0};
     };
     // Older scans can reveal obstacles, but only the scans that actually
     // support clear space can make the resulting certificate expire earlier.
     double oldest_support_stamp = latest_ray_stamp;
     const bool panoramic = mapless_panoramic_fov_deg_ > 0.0;
-    const PanoramicRayGrid panoramic_grid(panoramic ? mapless_panoramic_fov_deg_
+    const p142::Grid panoramic_grid(panoramic ? mapless_panoramic_fov_deg_
                                                    : PanoramicRayGrid::nominal_horizontal_deg,
         mapless_panoramic_narrow_width_, mapless_panoramic_height_, mapless_vertical_fov_deg_);
+    static thread_local Directions131 table131;
+    if(panoramic) table131.configure(panoramic_grid);
     const auto check_ray_support = [&](const Eigen::Vector3d &query_world,
                                        RaySupportDiagnostics *diagnostics = nullptr,
                                        bool record_support = true, bool allow_older = false) {
@@ -1275,16 +1683,18 @@ namespace diff_planner
         if (diagnostics) ++diagnostics->in_ray_grid;
         had_in_fov_observation = true;
 
-        const int center_x = static_cast<int>(std::lround(u / stride));
-        const int center_y = static_cast<int>(std::lround(v / stride));
+        const int center_x = static_cast<int>(std::floor(u / stride+.5));
+        const int center_y = static_cast<int>(std::floor(v / stride+.5));
         double best_lateral = std::numeric_limits<double>::infinity();
         const ObservedRay *best_ray = nullptr;
         Eigen::Vector3d best_direction = Eigen::Vector3d::Zero();
         double best_along = 0.0;
         for (int iy = std::max(0, center_y - 1); iy <= std::min(static_cast<int>(snapshot.height) - 1, center_y + 1); ++iy)
         {
-          for (int ix = std::max(0, center_x - 1); ix <= std::min(static_cast<int>(snapshot.width) - 1, center_x + 1); ++ix)
-          {
+          for(int col=center_x-1; col<=center_x+1;++col){
+            const int width=int(snapshot.width);
+            if((col<0||col>=width) && !(panoramic && panoramic_grid.circular))continue;
+            const int ix=(col+width)%width;
             const auto pixel = static_cast<std::size_t>(iy) * snapshot.width + ix;
             const ObservedRay &ray = snapshot.observation->rays[pixel];
             if (ray.state == 2)
@@ -1299,7 +1709,7 @@ namespace diff_planner
             }
             const double pixel_u = ix * mapless_ray_pixel_stride_;
             const double pixel_v = iy * mapless_ray_pixel_stride_;
-            const Eigen::Vector3d direction = panoramic ? panoramic_grid.direction(ix, iy)
+            const Eigen::Vector3d direction = panoramic ? table131.lookup(panoramic_grid,ix,iy)
                 : Eigen::Vector3d((pixel_u - camera_cx_) / camera_fx_,
                                   (pixel_v - camera_cy_) / camera_fy_, 1.0).normalized();
             const double along = query_camera.dot(direction);
@@ -1338,7 +1748,12 @@ namespace diff_planner
           // occludes the probe from this view. Try another synchronized scan.
           if (best_ray->state == 1 && best_along - endpoint_along <= mapless_clearance_ + best_lateral)
           {
-            if (diagnostics) ++diagnostics->blocking_hits;
+            if (diagnostics)
+            {
+              ++diagnostics->blocking_hits;
+              diagnostics->first_return = Eigen::Vector3d(
+                  best_ray->endpoint[0], best_ray->endpoint[1], best_ray->endpoint[2]);
+            }
             return RayCheck::BLOCKED;
           }
           if (diagnostics) ++diagnostics->occluded_rays;
@@ -1375,6 +1790,7 @@ namespace diff_planner
       ExecutionYaw yaw = initial_yaw;
       const auto check_sweep = [&](const poly_traj::Trajectory &path, double first, double last) {
         const double path_duration = path.getTotalDuration();
+        if(guarded129() && !clear129(path,first,last,true)) return false;
         for (double u = first;;)
         {
           if (curve_braking_wall_s + elapsed() >= wall_budget_s || !ros::ok())
@@ -1439,6 +1855,26 @@ namespace diff_planner
             else if (mapless_motion_aligned_yaw_)
               target = executionMotionYaw(path, y, path_duration, yaw.yaw);
             yaw = executionYawStep(yaw, target, step);
+            if (p127_rotate() && y < next - 1e-9) {
+              ROS_INFO_ONCE("DF_P127_SUBSTEP brake");
+              if (curve_braking_wall_s + elapsed() >= wall_budget_s || !ros::ok())
+                return false;
+          const Eigen::Vector3d center = path.getPos(y);
+          const Eigen::Vector3d acc = path.getAcc(y);
+          const Eigen::Matrix3d rotation = executionAttitude(acc, yaw.yaw);
+          if (!center.allFinite() || !rotation.allFinite() ||
+              (mapless_ceiling_m_ > 0.0 && center.z() + body_radius > mapless_ceiling_m_ + 1e-6) ||
+              center.z() - body_half_extents.dot(rotation.row(2).cwiseAbs().transpose()) <
+                  mapless_ground_z_ + mapless_clearance_ - 1e-6)
+            return false;
+          double distance = 0.0;
+          if (first_blocking_return(center, rotation, distance, true)) {
+            ROS_INFO("DF_P127_BLOCK brake t=%.6f gap=%.6f",y,distance);
+            return false;
+          }
+
+
+            }
           }
           u = next;
         }
@@ -1504,13 +1940,13 @@ namespace diff_planner
         record_first_failure(reason, time_sec);
         failure->outside_fov = result == RayCheck::OUT_OF_FOV;
         failure->ray_probe = query;
+        failure->has_ray_hit = diagnostics.blocking_hits > 0;
+        failure->ray_hit = diagnostics.first_return;
         failure->braking_probe = std::strcmp(check_name, "movement_braking_endpoint") == 0;
         failure->incomplete_observation = result != RayCheck::BLOCKED;
       }
     };
-    const char *coverage_trial = std::getenv("DF_SIM_SKIP_ROLLING_COVERAGE");
-    const bool skip_rolling_coverage = !require_full_observation &&
-        coverage_trial && std::string(coverage_trial) == "1";
+    constexpr bool skip_rolling_coverage=false;
     const auto ray_check_name = [](RayCheck result) {
       switch (result)
       {
@@ -1567,10 +2003,71 @@ namespace diff_planner
         else if (mapless_motion_aligned_yaw_)
           target = executionMotionYaw(trajectory, yaw_time, duration, predicted_yaw.yaw);
         predicted_yaw = executionYawStep(predicted_yaw, target, dt);
+        if (p127_rotate() && yaw_time < t - 1e-9) {
+          ROS_INFO_ONCE("DF_P127_SUBSTEP main");
+          {
+            const double t = yaw_time;
+            sample_time = t;
+            const Eigen::Vector3d position = trajectory.getPos(t);
+            const Eigen::Vector3d acceleration = trajectory.getAcc(t);
+            if (!position.allFinite() || !acceleration.allFinite())
+              return reject("nonfinite intermediate pose");
+      Eigen::Matrix3d body_rotation;
+      try { body_rotation = executionAttitude(acceleration, predicted_yaw.yaw); }
+      catch (const std::exception &) { return reject("executed body attitude is singular"); }
+      if(guarded129() && t<=from_t+0.27)
+        turns129.push_back({t,Eigen::Quaterniond(body_rotation),predicted_yaw.rate});
+      if(capture129 && t<=0.50+1e-8)
+        capture129->push_back({t,position,Eigen::Quaterniond(body_rotation)});
+
+      if (mapless_ceiling_m_ > 0.0 && position.z() + body_radius > mapless_ceiling_m_ + 1e-6)
+        return reject("whole-body task ceiling exceeded");
+      const double vertical_support = body_half_extents.dot(body_rotation.row(2).cwiseAbs().transpose());
+      if (position.z() - vertical_support < mapless_ground_z_ + mapless_clearance_ - 1e-6)
+        return reject("whole-body configured ground clearance violated");
+
+      double oriented_box_distance = 0.0;
+      if (const auto *blocking_return = first_blocking_return(position, body_rotation, oriented_box_distance))
+      {
+        const auto &obstacle = *blocking_return;
+        if (std::isnan(oriented_box_distance))
+          return reject("first-return oriented-body distance is nonfinite");
+        if (oriented_box_distance <= 0.0 || oriented_box_distance < mapless_clearance_)
+        {
+          if (collision_witness)
+          {
+            collision_witness->valid = true;
+            collision_witness->trajectory_time_sec = t;
+            collision_witness->obstacle_point = obstacle;
+            collision_witness->body_position = position;
+            collision_witness->body_rotation = body_rotation;
+            collision_witness->box_surface_distance = oriented_box_distance;
+            if (coverage_failure.reason)
+              ROS_INFO_THROTTLE(0.5,
+                  "Mapless found a geometric detour witness at t=%.3fs after ray coverage failed: %s",
+                  t, coverage_failure.reason);
+          }
+          ROS_WARN_THROTTLE(1.0,
+              "Mapless first-return cuboid clearance violation: t=%.3fs trajectory=(%.3f,%.3f,%.3f) return=(%.3f,%.3f,%.3f) box_surface_distance=%.4fm required=%.4fm body_yaw=%.3f",
+              t, position.x(), position.y(), position.z(), obstacle.x(), obstacle.y(),
+              obstacle.z(), oriented_box_distance, mapless_clearance_, predicted_yaw.yaw);
+          ROS_INFO("DF_P127_BLOCK main t=%.6f gap=%.6f",t,oriented_box_distance);
+          return reject_obstacle("first-return point is inside required whole-body clearance");
+        }
+      }
+
+
+          }
+          sample_time = t;
+        }
       }
       Eigen::Matrix3d body_rotation;
       try { body_rotation = executionAttitude(acceleration, predicted_yaw.yaw); }
       catch (const std::exception &) { return reject("executed body attitude is singular"); }
+      if(guarded129() && t<=from_t+0.27)
+        turns129.push_back({t,Eigen::Quaterniond(body_rotation),predicted_yaw.rate});
+      if(capture129 && t<=0.50+1e-8)
+        capture129->push_back({t,position,Eigen::Quaterniond(body_rotation)});
 
       if (mapless_ceiling_m_ > 0.0 && position.z() + body_radius > mapless_ceiling_m_ + 1e-6)
         return reject("whole-body task ceiling exceeded");
@@ -1794,6 +2291,10 @@ namespace diff_planner
       return reject_coverage();
     if (!checked_any)
       return reject("no trajectory samples were checked");
+    if(guarded129() && !clear129(trajectory,from_t,std::min(end_t,from_t+0.25),false)){
+      sample_time=unsafe129;
+      return reject_obstacle("P129 insufficient rotation envelope clearance");
+    }
 
     const double completion_time = ros::Time::now().toSec();
     const double verification_wall_s = (ros::WallTime::now() - verification_start).toSec();
@@ -1932,7 +2433,7 @@ namespace diff_planner
 
   void DiffPlannerManager::initPlanModules(ros::NodeHandle &nh, PlanningVisualization::Ptr vis)
   {
-    /* read algorithm parameters */
+    localDirect();
 
     nh.param("manager/max_vel", pp_.max_vel_, -1.0);
     nh.param("manager/max_acc", pp_.max_acc_, -1.0);
@@ -2056,11 +2557,14 @@ namespace diff_planner
         throw std::invalid_argument("Mapless point-cloud parameters are invalid");
       const std::string sensor_namespace = "/drone_" + std::to_string(pp_.drone_id) + "_pcl_render_node";
       ros::param::param(sensor_namespace + "/experimental_horizontal_fov_deg", mapless_panoramic_fov_deg_, 0.0);
+      mapless_panoramic_fov_deg_=p142::config().hfov();
       if (!std::isfinite(mapless_panoramic_fov_deg_) || mapless_panoramic_fov_deg_ < 0.0 ||
-          mapless_panoramic_fov_deg_ > 180.0)
+          mapless_panoramic_fov_deg_ > 360.0)
         throw std::invalid_argument("Invalid experimental ray field of view");
       ros::param::param(sensor_namespace + "/experimental_vertical_fov_deg", mapless_vertical_fov_deg_,
                         PanoramicRayGrid::nominal_vertical_deg);
+      mapless_vertical_fov_deg_=p142::config().vfov();
+      ROS_INFO("P142_ACTIVE mode=%d hfov=%.1f vfov=%.2f",p142::config().mode,mapless_panoramic_fov_deg_,mapless_vertical_fov_deg_);
       if (!std::isfinite(mapless_vertical_fov_deg_) || mapless_vertical_fov_deg_ < 1.0 ||
           mapless_vertical_fov_deg_ >= 180.0)
         throw std::invalid_argument("Invalid experimental vertical ray field of view");
@@ -2087,14 +2591,15 @@ namespace diff_planner
         throw std::invalid_argument("invalid execution yaw lookahead");
       mapless_command_sub_=sensor_nh.subscribe<quadrotor_msgs::PositionCommand>(command_topic,1,
           &DiffPlannerManager::maplessCommandCallback,this,ros::TransportHints().tcpNoDelay());
-      neural_cloud_sub_ = sensor_nh.subscribe<sensor_msgs::PointCloud2>("mapless/cloud", 5,
-          &DiffPlannerManager::neuralCloudCallback, this, ros::TransportHints().tcpNoDelay());
+      neural_cloud_sub_ = sensor_nh.subscribe<const ros::MessageEvent<sensor_msgs::PointCloud2 const>&>("mapless/cloud",5,
+          boost::function<void(const ros::MessageEvent<sensor_msgs::PointCloud2 const>&)>([this](const ros::MessageEvent<sensor_msgs::PointCloud2 const>& e){
+          auto m=e.getMessage();diag::log("T2",m->header.stamp.toNSec(),e.getReceiptTime().toNSec());neuralCloudCallback(m);}),ros::VoidConstPtr(),ros::TransportHints().tcpNoDelay());
       neural_odom_sub_ = sensor_nh.subscribe<nav_msgs::Odometry>("mapless/odom", 1,
           &DiffPlannerManager::neuralOdomCallback, this, ros::TransportHints().tcpNoDelay());
       mapless_ray_sub_ = sensor_nh.subscribe<sensor_msgs::PointCloud2>("mapless/rays", 2,
           &DiffPlannerManager::maplessRayCallback, this, ros::TransportHints().tcpNoDelay());
       ROS_WARN_STREAM("MAPLESS MODE ENABLED: planner does not construct GridMap; A* and map rebound are disabled. "
-                      << "Network inference endpoint " << neural_inference_host_ << ':' << neural_inference_port_
+                      << "Local Guide8 ONNX inference"
                       << "; acceptance inputs are hit/ray point clouds plus odometry; no-return rays are "
                       << (mapless_no_return_is_free_ ? "trusted by explicit ray-cloud state" : "UNKNOWN"));
     }
@@ -2118,11 +2623,17 @@ namespace diff_planner
     ploy_traj_opt_->setEnvironment(grid_map_);
 
     visualization_ = vis;
+    ROS_INFO("DF_P127_ACTIVE mode=%s",p127_mode().c_str());
+    ROS_INFO("DF_P128_ACTIVE arm=%s",arm128().c_str());
+    ROS_INFO("DF_P129_ACTIVE sweep=%d",int(guarded129()));
+    ROS_INFO("P130_PLANNER unified=%d",int(unified130()));
+    ROS_INFO("DF_P125_ACTIVE variant=%c",live_mode());
 
     ploy_traj_opt_->setSwarmTrajs(&traj_.swarm_traj);
     ploy_traj_opt_->setDroneId(pp_.drone_id);
     if (mapless_mode_)
     {
+      (void)localDirect();
       mapless_sensor_spinner_.reset(new ros::AsyncSpinner(1, &mapless_sensor_queue_));
       mapless_sensor_spinner_->start();
     }
@@ -2520,6 +3031,8 @@ namespace diff_planner
                                                    const MaplessCollisionWitness *blocking_witness,
                                                    const Eigen::Vector3d *look_probe)
   {
+Timer130 timer130("short_search");
+
     if (!start.allFinite() || start.col(1).norm() >= 0.10 || !goal.allFinite() || !view_target.allFinite())
       return false;
     double heading;
@@ -2558,15 +3071,97 @@ namespace diff_planner
 
     ploy_traj_opt_->setMaplessRouteCeiling(std::max(mapless_route_ceiling_m_, position.z()));
     double best_score = -std::numeric_limits<double>::infinity();
+    const char *exit_flag = std::getenv("DF_OBSERVATION_EXIT_RANK");
+
+    const bool rank_exit = p127_recover() || (exit_flag && std::strcmp(exit_flag, "1") == 0);
+    static thread_local unsigned failed_here = 0;
+    static thread_local Eigen::Vector3d anchor = Eigen::Vector3d::Zero();
+    static thread_local double previous_search = -1.0;
+    const double now127 = ros::Time::now().toSec();
+    if (!failed_here || now127 < previous_search || now127-previous_search > 3.0 ||
+        (position-anchor).norm() > 0.10) {
+      failed_here=0;
+      anchor=position;
+    }
+
+    static thread_local Eigen::Vector3d last128=Eigen::Vector3d::Zero();
+    static thread_local unsigned stalled128=0;
+    if(previous_search>=0 && now127>=previous_search && now127-previous_search<3.0 &&
+       (position-last128).norm()<0.06)
+      ++stalled128;
+    else
+      stalled128=0;
+    last128=position;
+    const unsigned retries128=std::max(failed_here,stalled128);
+    previous_search=now127;
+    const double exit_bonus = active128() ? 0.55 : 0.25;
+    constexpr double exit_probe_reserve_s = 0.035;
+    bool best_has_exit = false;
+    unsigned exit_probes = 0, exit_passes = 0, exit_dynamics_failures = 0;
     unsigned attempted = 0, solve_failures = 0, dynamics_failures = 0, sensor_failures = 0;
     const char *last_sensor_failure = nullptr;
     const auto finish = [&]() {
       const bool found = std::isfinite(best_score);
+
+      if (p127_recover())
+        failed_here = !found && sensor_failures ? failed_here+1 : 0;
+      if (rank_exit && exit_probes > 0)
+        ROS_INFO("DF_OBSERVATION_EXIT probes=%u passed=%u selected=%d dynamics_failed=%u",
+                 exit_probes, exit_passes, found && best_has_exit, exit_dynamics_failures);
       if (!found)
         ROS_INFO_THROTTLE(1.0, "Mapless short recovery: tried=%u solve=%u dynamics=%u sensor=%u last_sensor=%s",
                           attempted, solve_failures, dynamics_failures, sensor_failures,
                           last_sensor_failure ? last_sensor_failure : "none");
       return found;
+    };
+    // Rank a hypothetical departure using the current scan. It never becomes
+    // an executable trajectory. The ordinary handoff must verify it anew.
+    const auto has_observed_exit = [&](const Eigen::Matrix3d &head, double look_yaw) {
+      const auto from = head.col(0);
+      Eigen::Vector3d forward = goal - from;
+      forward.z() = 0.0;
+      const double remaining = forward.norm();
+      if (remaining < 0.25)
+        return false;
+      forward /= remaining;
+      Eigen::Vector3d side(-forward.y(), forward.x(), 0.0);
+      if (have_blocking_hit)
+      {
+        const auto &hit = blocking_witness->obstacle_point;
+        const double intent_age = ros::Time::now().toSec() - mapless_route_intent_stamp_;
+        const bool same_bypass = mapless_route_intent_active_ && intent_age >= 0.0 &&
+            intent_age <= 8.0 && (hit - mapless_route_intent_obstacle_).norm() < 0.7;
+        const double alignment = side.dot(mapless_route_intent_side_);
+        if (same_bypass && std::abs(alignment) > 0.5)
+          side *= alignment > 0.0 ? 1.0 : -1.0;
+        else if ((from - hit).dot(side) < 0.0)
+          side = -side;
+      }
+      const double advance = std::min(0.50, remaining);
+      const double lateral = have_blocking_hit ? std::min(0.22, 0.45 * advance) : 0.0;
+      Eigen::Matrix3d tail = Eigen::Matrix3d::Zero();
+      tail.col(0) = from + advance * forward + lateral * side;
+      Eigen::Matrix<double, 3, 1> knot;
+      knot.col(0) = from + 0.40 * advance * forward + 0.75 * lateral * side;
+      poly_traj::MinJerkOpt departure;
+      departure.reset(head, tail, 2);
+      departure.generate(knot, Eigen::Vector2d::Constant(0.90));
+      const auto path = departure.getTraj();
+      ++exit_probes;
+      if (!path.checkMaxVelRate(std::min(pp_.max_vel_, kShortRecoverySpeedMps)) ||
+          !path.checkMaxAccRate(pp_.max_acc_ + 1e-6))
+      {
+        ++exit_dynamics_failures;
+        return false;
+      }
+      struct StrictExitCheck
+      {
+        const bool previous = strict_resume_exit;
+        StrictExitCheck() { strict_resume_exit = true; }
+        ~StrictExitCheck() { strict_resume_exit = previous; }
+      } strict_exit_check;
+      return verifyMaplessTrajectory(path, ros::Time::now().toSec(), 0.0, -1.0, false,
+                                     nullptr, nullptr, true, nullptr, nullptr, false, true, 0.0, look_yaw);
     };
     const auto consider_endpoint = [&](const Eigen::Vector3d &endpoint, double yaw,
                                        bool lateral = false, bool terminal = false, bool forward_viewpoint = false) {
@@ -2585,7 +3180,8 @@ namespace diff_planner
         return;
       const double score = lateral ? distance + 0.25 * progress - obstacle_approach
                                    : progress - obstacle_approach;
-      if (score + (look_probe ? 0.2 : 0.0) <= best_score)
+      const double available_bonus = rank_exit && !terminal ? exit_bonus : 0.0;
+      if (score + (look_probe ? 0.2 : 0.0) + available_bonus <= best_score)
         return;
       ++attempted;
 
@@ -2629,8 +3225,8 @@ namespace diff_planner
                                     nullptr, nullptr, true, nullptr, nullptr, false, false, 0.0, limited_yaw))
           look_yaw = limited_yaw;
       }
-      const double candidate_score = score + (std::isfinite(look_yaw) ? 0.2 : 0.0);
-      if (candidate_score <= best_score)
+      const double base_score = score + (std::isfinite(look_yaw) ? 0.2 : 0.0);
+      if (base_score + available_bonus <= best_score)
         return;
       MaplessVerificationFailure failure;
       if (!std::isfinite(look_yaw) && !verifyMaplessTrajectory(candidate, ros::Time::now().toSec(), 0.0,
@@ -2641,6 +3237,14 @@ namespace diff_planner
         return;
       }
 
+      const bool observed_exit = available_bonus > 0.0 &&
+          ros::Time::now().toSec() + exit_probe_reserve_s < deadline &&
+          has_observed_exit(tail, look_yaw);
+      exit_passes += observed_exit;
+      const double candidate_score = base_score + (observed_exit ? exit_bonus : 0.0);
+      if (candidate_score <= best_score)
+        return;
+      best_has_exit = observed_exit;
       best_score = candidate_score;
       result.trajectory = solution;
       result.cost = cost;
@@ -2661,6 +3265,47 @@ namespace diff_planner
       consider_endpoint(goal, goal_bearing.norm() > 1e-6
                                  ? std::atan2(goal_bearing.y(), goal_bearing.x()) : heading,
                         false, goal_distance <= mapless_terminal_recovery_max_m_);
+
+
+    // Try tangents to the blocking return, not merely offsets from goal heading.
+    // Mix in a vertical parallax proposal on successive failures. Preserve the
+    // lateral progress, approach, dynamics, braking and full observation tests.
+    if(active128() && retries128 && !std::isfinite(best_score) &&
+       have_blocking_hit && goal_bearing.norm()>0.50 && ros::Time::now().toSec()<deadline){
+      const Eigen::Vector3d hit128=blocking_witness->obstacle_point-position;
+      if(hit128.allFinite() && hit128.head<2>().norm()>1e-6){
+        const double normal=std::atan2(hit128.y(),hit128.x());
+        const unsigned prior=attempted;
+        for(unsigned i=0;i<4 && ros::Time::now().toSec()<deadline;++i){
+          const int sign=((i+retries128)%2)?1:-1;
+          const double yaw=normal+sign*(0.25*turn+0.12);
+          const double length=(retries128%2)?0.16:0.24;
+          const double dz=(i<2)?0.0:(((retries128-1)/2)%2?-0.10:0.10);
+          const Eigen::Vector3d delta(length*std::cos(yaw),length*std::sin(yaw),dz);
+          if(touch_goal && delta.norm()>0.65*goal_distance)continue;
+          const Eigen::Vector3d endpoint=position+delta;
+          if(mapless_have_lateral_origin_ && (endpoint-mapless_lateral_origin_).norm()<=0.18)continue;
+          consider_endpoint(endpoint,yaw,true);
+        }
+        ROS_INFO("DF_P128_TANGENT attempts=%u feasible=%d",attempted-prior,int(std::isfinite(best_score)));
+      }
+    }
+    if (p127_recover() && failed_here >= 2 && !std::isfinite(best_score) &&
+        goal_bearing.norm() > 0.50 && ros::Time::now().toSec() < deadline) {
+      const double offsets[] = {1.05,-1.05,1.30,-1.30,1.55,-1.55};
+      const double bearing = std::atan2(goal_bearing.y(),goal_bearing.x());
+      const unsigned before = attempted;
+      for (unsigned i=0; i<6 && ros::Time::now().toSec()<deadline; ++i) {
+        const double yaw=bearing+offsets[(failed_here-2+i)%6];
+        const double distance=((failed_here-2)/6)%2 ? 0.18 : 0.28;
+        if (touch_goal && distance > 0.65*goal_distance) continue;
+        const Eigen::Vector3d endpoint=position+distance*Eigen::Vector3d(std::cos(yaw),std::sin(yaw),0);
+        if (mapless_have_lateral_origin_ && (endpoint-mapless_lateral_origin_).norm() <= 0.18)
+          continue;
+        consider_endpoint(endpoint,yaw,true);
+      }
+      ROS_INFO("DF_P127_SIDE attempts=%u feasible=%d",attempted-before,int(std::isfinite(best_score)));
+    }
     for (double yaw : headings)
     {
       for (double distance : {kShortRecoveryDistanceM, 0.45, 0.28, 0.18})
@@ -2735,6 +3380,9 @@ namespace diff_planner
                                                     const Eigen::Vector3d &goal,
                                                     const bool observation_look_supported)
   {
+diag::Plan fallback132(2,0);
+Outer130 outer130; Timer130 timer130("standalone_recovery");
+
     if (!mapless_mode_ || !mapless_emergency_hold_latched_ || !shortObservationEnabledInTrial())
       return false;
     ShortRecovery result;
@@ -2743,8 +3391,23 @@ namespace diff_planner
     // Near the final goal, prioritize the ordinary direct/rest-to-rest finish.
     const auto *look_probe = (goal - start.col(0)).norm() > kShortRecoveryDistanceM
         ? recentMaplessBrakingProbe(observation_look_supported) : nullptr;
+
+    Guard128 guard(arm128()!="control");
+    double budget_left128=0.65;
+    if(arm128()!="control"){
+      const double now=ros::WallTime::now().toSec();
+      const bool chained=returned128>=0 && now>=returned128 && now-returned128<0.05;
+      if(!chained) started128=now;
+      returned128=-1.0;
+      budget_left128=0.19-(now-started128);
+      if(budget_left128<0.035){
+        ROS_INFO("DF_P128_YIELD chained=%d elapsed_ms=%.2f",int(chained),1000*(now-started128));
+        started128=-1.0;
+        return false;
+      }
+    }
     const bool solved = solveMaplessShortRecovery(start, goal, goal, true,
-                                                ros::Time::now().toSec() + 0.65, result, true, nullptr, look_probe);
+                                                ros::Time::now().toSec() + budget_left128, result, true, nullptr, look_probe);
     bool ends_at_goal = false;
     if (solved)
     {
@@ -2797,11 +3460,34 @@ namespace diff_planner
       const Eigen::Vector3d &local_target_vel, const bool flag_polyInit,
       const bool flag_randomPolyTraj, const bool touch_goal,
       const double planned_switch_time, double *observation_yaw,
-      const bool observation_continuation, const bool observation_look_supported)
+      const bool observation_continuation, const bool observation_look_supported, const bool early_side_gate)
   {
+diag::Plan plan132(observation_continuation,start_vel.norm());
+    GuideDecision proposal;
+Outer130 main130;
+
     if (observation_yaw)
       *observation_yaw = std::numeric_limits<double>::quiet_NaN();
     const ros::WallTime replan_wall_start = ros::WallTime::now();
+    const bool stationary128=arm128()!="control" && planned_switch_time==0.0 && start_vel.norm()<0.10;
+    started128=stationary128?replan_wall_start.toSec():-1.0;
+    returned128=-1.0;
+    Clock128 capture128{stationary128};
+    Guard128 guard(stationary128);
+    double ray128=0,odom128=0;
+    {
+      std::lock_guard<std::mutex> lock(neural_cloud_mutex_);
+      if(!mapless_ray_history_.empty()) ray128=mapless_ray_history_.back()->stamp;
+      odom128=neural_odom_stamp_;
+    }
+    const double now128=ros::Time::now().toSec();
+    ROS_INFO("DF_P128_ENTRY rolling=%d switch=%d ray_ms=%.3f odom_ms=%.3f lead_ms=%.3f x=%.4f y=%.4f z=%.4f speed=%.4f",
+      int(observation_continuation),int(planned_switch_time>0),
+      ray128>0?(now128-ray128)*1000:-1,odom128>0?(now128-odom128)*1000:-1,
+      planned_switch_time>0?(planned_switch_time-now128)*1000:0,
+      start_pt.x(),start_pt.y(),start_pt.z(),start_vel.norm());
+    const bool first_trajectory = !startup_trajectory_published_;
+    const auto initial_inference_calls = neural_inference_calls_;
     const struct ReplanTimer
     {
       bool enabled;
@@ -2812,7 +3498,7 @@ namespace diff_planner
         if (enabled)
         {
           const double total_s = (ros::WallTime::now() - start).toSec();
-          ROS_INFO("DF_BENCH stage=local_replan ms=%.4f compute_ms=%.4f", total_s * 1000.0,
+          ROS_DEBUG("DF_BENCH stage=local_replan ms=%.4f compute_ms=%.4f", total_s * 1000.0,
                    std::max(0.0, total_s - switch_wait_s) * 1000.0);
         }
       }
@@ -2862,7 +3548,9 @@ namespace diff_planner
     // previous fixed 0.18 s cutoff often expired before the second obstacle
     // could be processed, even though the active trajectory was still valid
     // through the predicted handoff. Never search beyond that handoff.
-    constexpr double kMaplessCandidateSearchBudgetSec = 0.65;
+
+    const bool budget128=arm128()!="control" && planned_switch_time==0.0 && start_vel.norm()<0.10;
+    const double kMaplessCandidateSearchBudgetSec = budget128 ? 0.19 : 0.65;
     const double mapless_candidate_deadline = planned_switch_time > 0.0
         ? std::min(plan_stamp_sec + kMaplessCandidateSearchBudgetSec,
                    planned_switch_time - 0.05)
@@ -2885,7 +3573,7 @@ namespace diff_planner
 
     const std::uint64_t record_id = teacher_replan_id_++;
     bool initial_labels_ready = false, final_labels_ready = false;
-    bool has_network_planes = false;
+    bool has_network_guidance = false;
     bool network_unavailable = false;
     std::string initial_map_check_status = "not_run";
     std::string initial_constraint_source = "none", final_constraint_source = "none";
@@ -3174,7 +3862,29 @@ namespace diff_planner
     Eigen::MatrixXd nominal_queries;
     ConstraintPoints learned_constraints;
     std::vector<ConstraintPoints> alternate_learned_constraints;
+    std::vector<Eigen::Vector3d> world_guide;
+    const char *cache_flag = std::getenv("DF_GUIDE_CACHE");
+    const bool cache_guides = cache_flag && std::strcmp(cache_flag, "1") == 0;
+    bool guide_reused = false;
+    bool initial_guide_verified = false;
+    poly_traj::Trajectory column_entry_candidate;
+    bool used_column_entry = false;
+    const char *column_guide = std::getenv("DF_COLUMN_GUIDE");
+    const bool near_entry_guide = column_guide && std::strcmp(column_guide, "entry") == 0;
+    const char *guide_retry_flag = std::getenv("DF_GUIDED_ENTRY_RETRY");
+    const bool guide_retry_enabled = guide_retry_flag && std::strcmp(guide_retry_flag, "1") == 0;
+    const char *speed_release_flag = std::getenv("DF_FRESH_SPEED_RELEASE");
+    const bool speed_release_enabled = speed_release_flag && std::strcmp(speed_release_flag, "1") == 0;
+    const char *entry_flag = std::getenv("DF_OBSERVED_ENTRY");
+    const bool observed_entry_enabled = entry_flag && std::strcmp(entry_flag, "1") == 0;
+    const char *shadow_flag = std::getenv("DF_OBSERVED_ENTRY_SHADOW");
+    const bool observed_entry_shadow = shadow_flag && std::strcmp(shadow_flag, "1") == 0;
+    bool used_observed_entry = false;
+    bool used_guide_retry = false;
+    poly_traj::Trajectory continuous_bend_candidate;
     double teacher_cost = -1.0;
+    const char *margin_trial = std::getenv("DF_HANDOFF_MARGIN_TRIAL");
+    const bool compare_handoff = margin_trial && std::strcmp(margin_trial, "1") == 0;
     const bool preparing_moving_candidate = mapless_pipelined_replan_ && planned_switch_time > 0.0;
     const char *clear_handoff_trial = std::getenv("DF_CLEAR_HANDOFF");
     const bool allow_clear_handoff = mapless_mode_ && observation_continuation &&
@@ -3240,7 +3950,7 @@ namespace diff_planner
             ? nominal_traj.getTotalDuration() : mapless_verification_horizon_ + mapless_replan_period_s_;
         use_nominal_candidate = verifyMaplessTrajectory(
             nominal_traj, ros::Time::now().toSec(), 0.0, verification_horizon, false,
-            nullptr, &nominal_witness, false, observation_yaw ? &nominal_failure : nullptr,
+            nullptr, &nominal_witness, false, (observation_yaw || observed_entry_enabled) ? &nominal_failure : nullptr,
             teacher_record_enabled_ ? &learned_verification : nullptr, false, touch_goal) &&
             staysBelowRouteCeiling(nominal_traj, 0.0, lateral_ceiling);
         if (nominal_witness.valid)
@@ -3254,6 +3964,72 @@ namespace diff_planner
         // During an observation move, an ordinary unguided replan can
         // repeatedly approach the same obstruction and trigger another stop.
         use_nominal_candidate = use_nominal_candidate && !observation_continuation;
+        // Simulation-only switch arbitration. Compare the paths at the same
+        // spatial progress past the switch, rather than at matching timestamps.
+        if (early_side_gate && use_nominal_candidate && !touch_goal)
+        {
+          const auto &active = traj_.local_traj;
+          const double offset = planned_switch_time - active.start_time;
+          if (offset >= 0.0 && active.duration > offset + 0.35 &&
+              maplessUnfinishedBypass(start_pt, plan_stamp_sec, active.traj_id))
+          {
+            const auto side = mapless_route_intent_side_;
+            const auto forward = mapless_route_intent_tangent_;
+            const auto lateral_at = [&](const poly_traj::Trajectory &path, double begin,
+                                        double station, double &lateral) {
+              const double end = std::min(path.getTotalDuration(), begin + 1.8);
+              Eigen::Vector3d prev = path.getPos(begin);
+              double along_prev = (prev - start_pt).dot(forward);
+              for (double t = std::min(end, begin + 0.04); t > begin; t = std::min(end, t + 0.04))
+              {
+                const Eigen::Vector3d pt = path.getPos(t);
+                const double along = (pt - start_pt).dot(forward);
+                if (along_prev < station && along >= station)
+                {
+                  const double ratio = (station - along_prev) / (along - along_prev);
+                  lateral = (prev + ratio * (pt - prev) - start_pt).dot(side);
+                  return true;
+                }
+                if (t >= end)
+                  break;
+                along_prev = along;
+                prev = pt;
+              }
+              return false;
+            };
+            double departure = 0.0;
+            int matches = 0;
+            for (double station : {0.30, 0.60, 0.90, 1.20})
+            {
+              double old_lateral, new_lateral;
+              if (lateral_at(active.traj, offset, station, old_lateral) &&
+                  lateral_at(nominal_traj, 0.0, station, new_lateral))
+              {
+                ++matches;
+                departure = std::max(departure, old_lateral - new_lateral);
+              }
+            }
+            bool veto = false;
+            const double now = ros::Time::now().toSec();
+            MaplessVerificationFailure old_failure;
+            if (matches >= 1 && departure >= 0.24)
+            {
+              const double now_t = std::max(0.0, now - active.start_time);
+              const double hold_until = offset + 0.12;
+              // If we discard the early candidate, the old path must still
+              // cover the normal replanning window and its braking envelope.
+              veto = active.duration >= hold_until + 0.08 && hold_until > now_t &&
+                  verifyMaplessTrajectory(active.traj, active.start_time, now_t,
+                      hold_until - now_t, true, nullptr, nullptr, true, &old_failure,
+                      nullptr, true);
+            }
+            ROS_INFO("DF_EARLY_SIDE_GATE id=%d matched=%d lateral_m=%.3f veto=%d reason=%s",
+                     active.traj_id, matches, departure, veto,
+                     old_failure.reason ? old_failure.reason : "none");
+            if (veto)
+              return false;  // Regular replanning and the safety timer remain active.
+          }
+        }
         if (use_nominal_candidate)
         {
           best_MJO = nominal;
@@ -3315,14 +4091,17 @@ namespace diff_planner
           ? std::min(0.022, 0.28 * std::max(0.0, remaining))
           : std::min(0.08, 0.5 * std::max(0.0, remaining));
       const auto network_start = ros::WallTime::now();
-      const NeuralConstraintStatus inference_status = buildNeuralConstraints(
-          initMJO.getTraj(), cstr_pts, start_pt, learned_constraints, alternate_learned_constraints,
+      below_route_gate = false;
+      NeuralConstraintStatus inference_status = buildNeuralConstraints(
+          initMJO.getTraj(), cstr_pts, start_pt, learned_constraints, alternate_learned_constraints, world_guide,
           plan_stamp_sec, touch_goal,
-          mapless_candidate_deadline - recovery_reserve);
+          mapless_candidate_deadline - recovery_reserve, cache_guides, guide_reused);
       if (mapless_benchmark_timing_)
-        ROS_INFO("DF_BENCH stage=network_prepare_and_request ms=%.3f budget_ms=%.3f observation_move=%d",
+        ROS_DEBUG("DF_BENCH stage=%s ms=%.3f budget_ms=%.3f observation_move=%d",
+                     (guide_reused ? "cached_guide_prepare" : "network_prepare_and_request"),
                  (ros::WallTime::now() - network_start).toSec() * 1000.0,
                  (remaining - recovery_reserve) * 1000.0, observation_continuation);
+#include "abstain_keep.inc"
       network_unavailable = inference_status == NeuralConstraintStatus::INFERENCE_ERROR;
       if (network_unavailable)
       {
@@ -3336,14 +4115,17 @@ namespace diff_planner
       // constraints was freshly initialized by buildNeuralConstraints, so
       // this never reuses planes from a previous planning attempt.
       ploy_traj_opt_->setConstraintPoints(learned_constraints);
-      has_network_planes = inference_status == NeuralConstraintStatus::CONSTRAINTS;
+      has_network_guidance = inference_status == NeuralConstraintStatus::CONSTRAINTS ||
+                             inference_status == NeuralConstraintStatus::GUIDE_ONLY;
       initial_constraint_result = TrajectoryOptimizer::CHK_RET::OBS_FREE;
       const bool no_proposal = inference_status == NeuralConstraintStatus::NO_PROPOSAL;
       initial_map_check_status = network_unavailable ? "network_unavailable_independent_gate_required"
           : no_proposal ? "network_no_proposal_independent_gate_required"
           : (inference_status == NeuralConstraintStatus::CLEAR
                  ? "network_clear_independent_gate_required"
-                 : "network_planes_independent_gate_required");
+                 : (inference_status == NeuralConstraintStatus::GUIDE_ONLY
+                        ? "network_guides_independent_gate_required"
+                        : "network_planes_independent_gate_required"));
       if (no_proposal)
         ROS_WARN_THROTTLE(1.0, "Mapless network abstained without planes: optimizing an unguided candidate; independent sensor checks remain required");
       if (teacher_record_enabled_)
@@ -3395,7 +4177,7 @@ namespace diff_planner
 
     // ROS_ERROR("BBBB");
 
-    const bool try_clear_handoff = allow_clear_handoff && !network_unavailable && !has_network_planes &&
+    const bool try_clear_handoff = allow_clear_handoff && !network_unavailable && !has_network_guidance &&
         ros::Time::now().toSec() + 0.018 < mapless_candidate_deadline;
     if (try_clear_handoff && !use_deferred_candidate && !use_nominal_candidate && !use_ring_candidate)
       ROS_INFO("DF_CLEAR_HANDOFF attempting no-plane continuation");
@@ -3404,7 +4186,7 @@ namespace diff_planner
       flag_success = true;
     }
     else if (mapless_mode_ &&
-             (network_unavailable || (!mapless_geometry_detours_ && !has_network_planes && !try_clear_handoff)))
+             (network_unavailable || (!mapless_geometry_detours_ && !has_network_guidance && !try_clear_handoff)))
     {
       // The no-plane solve already ran. Leave its witness available to the
       // geometric and short-recovery branches instead of solving it again.
@@ -3473,9 +4255,342 @@ namespace diff_planner
     }
     else
     {
+      auto seed = initMJO.getTraj();
+      bool p125_guided=false;
+      int p125_added=0;
+#include "live.inc"
+      ConstraintPoints entry_planes;
+      const auto prepare_observed_entry = [&]() {
+        const int pieces = seed.getPieceNum();
+        if (!mapless_mode_ || !has_network_guidance || world_guide.size() != 8 ||
+            pieces < 2 || touch_goal ||
+            ros::Time::now().toSec() + 0.025 >= mapless_candidate_deadline)
+          return false;
+        MaplessCollisionWitness entry_witness = nominal_witness;
+        MaplessVerificationFailure entry_failure = nominal_failure;
+        if (!entry_witness.valid && !entry_failure.has_ray_hit && observation_continuation)
+          verifyMaplessTrajectory(seed, std::max(ros::Time::now().toSec(), planned_switch_time),
+                                  0.0, 0.65, false, nullptr, &entry_witness, false, &entry_failure);
+        if (!entry_witness.valid && !entry_failure.has_ray_hit)
+          return false;
+        const Eigen::Vector3d obstacle = entry_failure.has_ray_hit
+            ? entry_failure.ray_hit : entry_witness.obstacle_point;
+        Eigen::Vector3d forward = seed.getJuncPos(pieces) - start_pt;
+        forward.z() = 0.0;
+        if (forward.norm() < 0.5)
+          return false;
+        forward.normalize();
+        Eigen::Vector3d side(-forward.y(), forward.x(), 0.0);
+        const double along = forward.dot(obstacle - start_pt);
+        if (along < 0.12 || along > 1.70 || std::abs(obstacle.z() - start_pt.z()) > 0.55)
+          return false;
+
+        // Choose the network's side near this obstruction. Ignore guides
+        // past a different obstacle and abstain on conflicting directions.
+        int left = 0, right = 0;
+        for (const auto &point : world_guide)
+        {
+          if (!point.allFinite() || std::abs(forward.dot(point - obstacle)) > 1.25)
+            continue;
+          const double across = side.dot(point - obstacle);
+          left += across > 0.12;
+          right += across < -0.12;
+        }
+        if (std::max(left, right) < 2 || std::min(left, right) != 0)
+          return false;
+        if (right > left)
+          side = -side;
+
+        double edge = 0.0;
+        {
+          std::lock_guard<std::mutex> lock(neural_cloud_mutex_);
+          for (const auto &frame : neural_cloud_history_)
+          {
+            const double age = plan_stamp_sec - frame.stamp;
+            if (age < 0.0 || age > 0.35 || frame.frame_id != neural_odom_frame_)
+              continue;
+            for (const auto &p : frame.points)
+            {
+              const Eigen::Vector3d delta = Eigen::Vector3d(p[0], p[1], p[2]) - obstacle;
+              if (std::abs(delta.z()) <= 0.55 && delta.head<2>().squaredNorm() <= 0.45 * 0.45)
+                edge = std::max(edge, side.dot(delta));
+            }
+          }
+        }
+        const double body_guard = 0.5 *
+            Eigen::Vector3d(mapless_body_x_, mapless_body_y_, mapless_body_z_).norm();
+        const Eigen::Vector3d boundary = obstacle + (edge + body_guard + 0.06) * side;
+        const double shift = side.dot(boundary - start_pt);
+        if (shift <= 0.05 || shift > 0.95)
+          return false;
+
+        Eigen::MatrixXd knots = seed.getPositions().middleCols(1, pieces - 1);
+        const double first_along = forward.dot(knots.col(0) - start_pt);
+        if (first_along < 0.15)
+          return false;
+        const double entry_along = std::min(first_along, std::max(0.15, along - body_guard));
+        knots.col(0) = start_pt + entry_along * forward + shift * side;
+        if (pieces > 2 && forward.dot(knots.col(1) - obstacle) < 0.45)
+          knots.col(1) += std::max(0.0, side.dot(boundary - knots.col(1))) * side;
+
+        Eigen::Matrix3d head, tail;
+        head << start_pt, start_vel, start_acc;
+        tail << seed.getJuncPos(pieces), seed.getJuncVel(pieces), seed.getJuncAcc(pieces);
+        Eigen::VectorXd times = seed.getDurations();
+        times(0) = std::max(times(0), (knots.col(0) - start_pt).norm() /
+                                         std::max(0.25, 0.65 * pp_.max_vel_));
+        poly_traj::MinJerkOpt entry;
+        entry.reset(head, tail, pieces);
+        entry.generate(knots, times);
+        auto entry_seed = entry.getTraj();
+        MaplessVerificationFailure failure;
+        // Verify through the entry knot, including the observed space to brake.
+        const double stamp = std::max(ros::Time::now().toSec(), planned_switch_time);
+        const bool observed = verifyMaplessTrajectory(entry_seed, stamp, 0.0, times(0), false,
+            nullptr, nullptr, true, &failure, nullptr, true);
+        if (!observed || ros::Time::now().toSec() + 0.015 >= mapless_candidate_deadline)
+        {
+          ROS_INFO("DF_OBS_ENTRY seed_rejected call=%llu t=%.3f reason=%s",
+                   static_cast<unsigned long long>(neural_inference_calls_), failure.time_sec,
+                   failure.reason ? failure.reason : "deadline");
+          return false;
+        }
+        entry_planes = learned_constraints;
+        const int junction = getCpsNumPrePiece();
+        // Keep a side-of-obstacle penalty during optimization. The following
+        // query rows retain the planes predicted by the same network request.
+        for (int q = junction; q <= std::min(junction + 1, entry_planes.cp_size - 2); ++q)
+        {
+          entry_planes.direction[q].push_back(side);
+          entry_planes.base_point[q].push_back(boundary);
+        }
+        seed = std::move(entry_seed);
+        return true;
+      };
+      used_observed_entry = !compare_plane_sources && observed_entry_enabled && prepare_observed_entry();
+      const char *bend_room_flag = std::getenv("DF_BEND_ROOM");
+      const bool bend_room_enabled = bend_room_flag && std::strcmp(bend_room_flag, "1") == 0;
+      const bool bend_room_shadow = bend_room_flag && std::strcmp(bend_room_flag, "shadow") == 0;
+      const auto prepare_bend_room = [&]() {
+        const int pieces = seed.getPieceNum();
+        if (!mapless_mode_ || !has_network_guidance || world_guide.size() != 8 ||
+            !nominal_witness.valid || pieces < 2 || touch_goal ||
+            ros::Time::now().toSec() + 0.035 >= mapless_candidate_deadline)
+          return false;
+        const Eigen::Vector3d obstacle = nominal_witness.obstacle_point;
+        Eigen::Vector3d forward = seed.getJuncPos(pieces) - start_pt;
+        forward.z() = 0.0;
+        if (forward.norm() < 0.5)
+          return false;
+        forward.normalize();
+        Eigen::Vector3d side(-forward.y(), forward.x(), 0.0);
+        const double obstacle_along = forward.dot(obstacle - start_pt);
+        if (obstacle_along < 0.4 || obstacle_along > 3.2 ||
+            std::abs(obstacle.z() - start_pt.z()) > 0.55)
+          return false;
+
+        int left = 0, right = 0;
+        for (const auto &point : world_guide)
+        {
+          if (!point.allFinite() || std::abs(forward.dot(point - obstacle)) > 1.4)
+            continue;
+          const double across = side.dot(point - obstacle);
+          left += across > 0.15;
+          right += across < -0.15;
+        }
+        if (left == right || std::min(left, right) != 0)
+          return false;
+        if (right > left)
+          side = -side;
+
+        const int rows_per_piece = getCpsNumPrePiece();
+        int knot = 0;
+        double best_error = 1.3;
+        const int last_row = ConstraintPoints::two_thirds_id(cstr_pts, touch_goal);
+        for (int i = 1; i < pieces && i * rows_per_piece <= last_row; ++i)
+        {
+          const double along = forward.dot(seed.getJuncPos(i) - start_pt);
+          const double error = std::abs(along - (obstacle_along - 0.35));
+          if (along > 0.15 && along < obstacle_along + 0.25 && error < best_error)
+          {
+            knot = i;
+            best_error = error;
+          }
+        }
+        if (knot == 0)
+          return false;
+        const int row = knot * rows_per_piece;
+        Eigen::MatrixXd knots = seed.getPositions().middleCols(1, pieces - 1);
+        constexpr double shift = 0.18;
+        const Eigen::MatrixXd original_knots = knots;
+        knots.col(knot - 1) += shift * side;
+        Eigen::Matrix3d head, tail;
+        head << start_pt, start_vel, start_acc;
+        tail << seed.getJuncPos(pieces), seed.getJuncVel(pieces), seed.getJuncAcc(pieces);
+        const Eigen::VectorXd times = seed.getDurations();
+        poly_traj::MinJerkOpt wider;
+        wider.reset(head, tail, pieces);
+        wider.generate(knots, times);
+        auto wider_seed = wider.getTraj();
+        const double stamp = std::max(ros::Time::now().toSec(), planned_switch_time);
+        const char *early_env = std::getenv("DF_BEND_EARLY_OBSERVED");
+        const bool early_enabled = early_env && std::strcmp(early_env, "1") == 0;
+        if (early_enabled && std::abs(obstacle.z() - start_pt.z()) <= 0.40 &&
+            ros::Time::now().toSec() + 0.05 < mapless_candidate_deadline)
+        {
+          double observed_edge = 0.0;
+          std::size_t nearby_points = 0;
+          {
+            std::lock_guard<std::mutex> lock(neural_cloud_mutex_);
+            for (auto it = neural_cloud_history_.rbegin(); it != neural_cloud_history_.rend(); ++it)
+            {
+              const double age = plan_stamp_sec - it->stamp;
+              if (age < 0.0 || age > 0.35 || it->frame_id != neural_odom_frame_)
+                continue;
+              for (const auto &point : it->points)
+              {
+                const Eigen::Vector3d delta = Eigen::Vector3d(point[0], point[1], point[2]) - obstacle;
+                if (std::abs(delta.z()) <= 0.40 && delta.head<2>().squaredNorm() <= 0.50 * 0.50)
+                {
+                  observed_edge = std::max(observed_edge, side.dot(delta));
+                  ++nearby_points;
+                }
+              }
+              break;
+            }
+          }
+          const double across = side.dot(original_knots.col(knot - 1) - obstacle);
+          const double body_radius = 0.5 * std::hypot(mapless_body_x_, mapless_body_y_);
+          const double needed_shift = observed_edge + body_radius + 0.07 - across;
+          const double distance_along = forward.dot(original_knots.col(knot - 1) - start_pt);
+          const double lead = std::max(0.0, std::min(0.30, distance_along -
+              std::max(0.20, obstacle_along - 0.65)));
+          if (nearby_points >= 3 && needed_shift <= 0.48 && (needed_shift > shift + 0.04 || lead > 0.05))
+          {
+            Eigen::MatrixXd early_knots = original_knots;
+            const double outward = std::max(shift, needed_shift);
+            early_knots.col(knot - 1) += outward * side - lead * forward;
+            poly_traj::MinJerkOpt early;
+            early.reset(head, tail, pieces);
+            early.generate(early_knots, times);
+            const auto early_seed = early.getTraj();
+            MaplessVerificationFailure early_failure;
+            MaplessVerificationTrace early_trace, reference_trace;
+            const double prefix = times.head(knot).sum();
+            const double cutoff = ros::Time::now().toSec();
+            const bool early_pass = verifyMaplessTrajectory(early_seed, stamp, 0.0, prefix,
+                false, nullptr, nullptr, true, &early_failure, &early_trace, true, false, 0.0,
+                std::numeric_limits<double>::quiet_NaN(), nullptr, false, cutoff);
+            const bool reference_pass = verifyMaplessTrajectory(wider_seed, stamp, 0.0, prefix,
+                false, nullptr, nullptr, true, nullptr, &reference_trace, true, false, 0.0,
+                std::numeric_limits<double>::quiet_NaN(), nullptr, false, cutoff);
+            const bool paired = !early_trace.ray_stamps.empty() &&
+                early_trace.ray_stamps == reference_trace.ray_stamps &&
+                early_trace.odom_stamps == reference_trace.odom_stamps;
+            ROS_INFO("DF_BEND_EARLY_PROBE call=%llu knot=%d lead=%.2f shift=%.2f early=%d ref=%d paired=%d reason=%s",
+                     static_cast<unsigned long long>(neural_inference_calls_), knot, lead, outward,
+                     early_pass, reference_pass, paired, early_failure.reason ? early_failure.reason : "none");
+            if (early_pass && ros::Time::now().toSec() + 0.015 < mapless_candidate_deadline)
+            {
+              wider_seed = early_seed;
+              knots = std::move(early_knots);
+              ROS_INFO("DF_BEND_EARLY_SELECTED call=%llu",
+                       static_cast<unsigned long long>(neural_inference_calls_));
+            }
+          }
+        }
+        MaplessVerificationFailure failure;
+        if (!verifyMaplessTrajectory(wider_seed, stamp, 0.0, times.head(knot).sum(), false,
+                                     nullptr, nullptr, true, &failure, nullptr, true))
+        {
+          ROS_INFO("DF_BEND_ROOM probe_rejected t=%.3f reason=%s", failure.time_sec,
+                   failure.reason ? failure.reason : "unknown");
+          return false;
+        }
+        if (ros::Time::now().toSec() + 0.015 >= mapless_candidate_deadline)
+          return false;
+        entry_planes = learned_constraints;
+        // Put the wider knot at the soft-clearance boundary. The existing
+        // 0.02 m clearance term begins 0.48 m inward from this preference.
+        constexpr double soft_clearance = 0.50;
+        entry_planes.direction[row].push_back(side);
+        entry_planes.base_point[row].push_back(knots.col(knot - 1) - soft_clearance * side);
+        seed = wider_seed;
+        ROS_INFO("DF_BEND_ROOM prepared call=%llu knot=%d shift=%.2f",
+                 static_cast<unsigned long long>(neural_inference_calls_), knot, shift);
+        return true;
+      };
+      const bool used_bend_room = !compare_plane_sources && !used_observed_entry &&
+          (bend_room_enabled || bend_room_shadow) && prepare_bend_room();
+      const double verify_stamp = std::max(ros::Time::now().toSec(), planned_switch_time);
+      MaplessVerificationTrace baseline_entry_trace;
+      const auto report_entry_candidate = [&](const char *mode, bool solved, double solve_ms) {
+        MaplessVerificationFailure failure;
+        MaplessCollisionWitness hit;
+        MaplessVerificationTrace trace;
+        const bool passed = solved && verifyMaplessTrajectory(ploy_traj_opt_->getMinJerkOpt().getTraj(),
+            verify_stamp, 0.0, mapless_verification_horizon_ + mapless_replan_period_s_,
+            false, nullptr, &hit, false, &failure, &trace, false, touch_goal);
+        const bool baseline = std::strcmp(mode, "guarded") == 0;
+        if (baseline)
+          baseline_entry_trace = trace;
+        const bool same_observation = !trace.ray_stamps.empty() && !trace.odom_stamps.empty() &&
+            trace.ray_stamps == baseline_entry_trace.ray_stamps &&
+            trace.odom_stamps == baseline_entry_trace.odom_stamps &&
+            trace.command_stamp == baseline_entry_trace.command_stamp &&
+            trace.emergency_hold == baseline_entry_trace.emergency_hold;
+        ROS_INFO("DF_OBS_ENTRY_PAIR call=%llu mode=%s solved=%d half=%d horizon=%d ms=%.3f t=%.3f same_obs=%d "
+                 "probe=%.3f,%.3f,%.3f ray_hit=%d,%.3f,%.3f,%.3f body_hit=%d,%.3f,%.3f,%.3f reason=%s",
+                 static_cast<unsigned long long>(neural_inference_calls_), mode, solved,
+                 solved && (passed || (failure.reason && failure.time_sec > 0.5)), passed,
+                 solve_ms, failure.time_sec, same_observation, failure.ray_probe.x(), failure.ray_probe.y(), failure.ray_probe.z(),
+                 failure.has_ray_hit, failure.ray_hit.x(), failure.ray_hit.y(), failure.ray_hit.z(),
+                 hit.valid, hit.obstacle_point.x(), hit.obstacle_point.y(), hit.obstacle_point.z(),
+                 failure.reason ? failure.reason : "none");
+      };
+      if ((observed_entry_shadow && used_observed_entry) || (bend_room_shadow && used_bend_room))
+      {
+        double cost;
+        const auto start = ros::WallTime::now();
+        const bool solved = optimize_from_seed(initMJO.getTraj(), cost);
+        report_entry_candidate("guarded", solved, (ros::WallTime::now() - start).toSec() * 1000.0);
+      }
+      if (used_observed_entry || used_bend_room)
+        ploy_traj_opt_->setConstraintPoints(entry_planes);
       double final_cost;
-      flag_success = optimize_from_seed(initMJO.getTraj(), final_cost);
+      const auto solve_start = ros::WallTime::now();
+      flag_success = optimize_from_seed(seed, final_cost);
+      if(p125_guided) {
+        const int tracked=(p124::weight.array()>0).count();
+        p124::weight.resize(0);
+        ROS_INFO("DF_P125_SOLVE variant=%c added=%d tracked=%d solved=%d",live_mode(),p125_added,tracked,int(flag_success));
+      }
+      if (used_observed_entry)
+      {
+        const double solve_ms = (ros::WallTime::now() - solve_start).toSec() * 1000.0;
+        ROS_INFO("DF_OBS_ENTRY solve call=%llu solved=%d ms=%.3f",
+                 static_cast<unsigned long long>(neural_inference_calls_), flag_success, solve_ms);
+        if (observed_entry_shadow)
+          report_entry_candidate("entry", flag_success, solve_ms);
+      }
+      if (used_bend_room)
+      {
+        ROS_INFO("DF_BEND_ROOM solve call=%llu solved=%d ms=%.3f",
+                 static_cast<unsigned long long>(neural_inference_calls_), flag_success,
+                 (ros::WallTime::now() - solve_start).toSec() * 1000.0);
+        if (bend_room_shadow)
+          report_entry_candidate("bend_room", flag_success,
+                                 (ros::WallTime::now() - solve_start).toSec() * 1000.0);
+        // Keep the reference flight in paired mode and recover from a failed solve.
+        if (bend_room_shadow || !flag_success)
+        {
+          ploy_traj_opt_->setConstraintPoints(learned_constraints);
+          flag_success = optimize_from_seed(initMJO.getTraj(), final_cost);
+        }
+      }
       best_MJO = ploy_traj_opt_->getMinJerkOpt();
+      if (flag_success && used_column_entry)
+        column_entry_candidate = best_MJO.getTraj();
       if (teacher_record_enabled_)
       {
         final_constraint_labels = ploy_traj_opt_->getControlPoints();
@@ -3626,10 +4741,14 @@ namespace diff_planner
         if (braking_preview_s <= 0.0 && !advice && !preparing_moving_candidate)
           return certify(candidate, false, &hit, &failure,
                          teacher_record_enabled_ ? &learned_verification : nullptr,
-                         !has_network_planes || observation_continuation);
-        const double horizon = mapless_emergency_hold_latched_ ? candidate.getTotalDuration()
+                         !has_network_guidance || observation_continuation);
+        double horizon = mapless_emergency_hold_latched_ ? candidate.getTotalDuration()
             : (observation_continuation || braking_preview_s > 0.0)
                 ? mapless_verification_horizon_ + mapless_replan_period_s_ : -1.0;
+        const char *ahead = std::getenv("DF_HANDOFF_HIT_LOOKAHEAD");
+        if (ahead && std::strcmp(ahead, "1") == 0 && preparing_moving_candidate &&
+            has_network_guidance && !touch_goal && !mapless_emergency_hold_latched_)
+          horizon = std::max(horizon, mapless_verification_horizon_ + 0.60);
         return verifyMaplessTrajectory(candidate, std::max(ros::Time::now().toSec(), planned_switch_time), 0.0,
             horizon, false, nullptr, &hit, false, &failure,
             teacher_record_enabled_ ? &learned_verification : nullptr, false, touch_goal, braking_preview_s,
@@ -3639,12 +4758,129 @@ namespace diff_planner
       {
         MaplessCollisionWitness learned_witness;
         MaplessBrakingPreview preview;
-        const bool adaptive = mapless_adaptive_braking_ && has_network_planes;
-        const auto fast = learned_candidate.getTraj();
+        const bool adaptive = mapless_adaptive_braking_ && has_network_guidance;
+        auto fast = learned_candidate.getTraj();
         bool verified = verify_learned(fast, learned_witness, learned_verification_failure,
                                        adaptive ? &preview : nullptr);
+#include "frozen_startup_entry.inc"
+        initial_guide_verified = verified;
+        const char *trace_path = std::getenv("DF_HANDOFF_TRACE");
+        if (trace_path && std::strcmp(trace_path, "1") == 0 && has_network_guidance)
+        {
+          std::ostringstream samples;
+          samples << std::fixed << std::setprecision(3);
+          for (double t = 0.0; t <= std::min(3.2, fast.getTotalDuration()); t += 0.20)
+          {
+            const auto pt = fast.getPos(t);
+            samples << " " << pt.x() << "," << pt.y() << "," << pt.z();
+          }
+          const auto point = learned_witness.obstacle_point;
+          ROS_INFO("DF_HANDOFF_MOCHA call=%llu passed=%d reason=%s t=%.3f known=%d hit=%.3f,%.3f,%.3f points=%s",
+              static_cast<unsigned long long>(neural_inference_calls_), verified,
+              learned_verification_failure.reason ? learned_verification_failure.reason : "none",
+              learned_verification_failure.time_sec, learned_witness.valid,
+              point.x(), point.y(), point.z(), samples.str().c_str());
+        }
+        if (guide_retry_enabled && !verified && learned_witness.valid &&
+            learned_verification_failure.time_sec >= 0.0 && learned_verification_failure.time_sec <= 0.65 &&
+            world_guide.size() == 8 && ros::Time::now().toSec() + 0.045 < mapless_candidate_deadline)
+        {
+          const auto seed = initMJO.getTraj();
+          const int pieces = seed.getPieceNum();
+          Eigen::Vector3d heading = seed.getJuncPos(pieces) - seed.getJuncPos(0);
+          heading.z() = 0.0;
+          if (pieces > 1 && heading.norm() > 0.25)
+          {
+            heading.normalize();
+            const Eigen::Vector3d side(-heading.y(), heading.x(), 0.0);
+            Eigen::MatrixXd knots = seed.getPositions().middleCols(1, pieces - 1);
+            const Eigen::Vector3d origin = seed.getJuncPos(0);
+            double max_offset = 0.0;
+            for (int k = 0; k < std::min(2, pieces - 1); ++k)
+            {
+              const double station = heading.dot(knots.col(k) - origin);
+              double previous_station = 0.0, previous_side = 0.0;
+              for (const auto &point : world_guide)
+              {
+                const double along = heading.dot(point - origin);
+                if (along <= previous_station + 0.01)
+                  continue;
+                const double lateral = side.dot(point - origin);
+                if (along >= station && station > 0.02)
+                {
+                  const double ratio = (station - previous_station) / (along - previous_station);
+                  const double lateral_delta = previous_side + ratio * (lateral - previous_side) -
+                      side.dot(knots.col(k) - origin);
+                  const double offset = std::max(-0.65, std::min(0.65, lateral_delta));
+                  knots.col(k) += offset * side;
+                  max_offset = std::max(max_offset, std::abs(offset));
+                  break;
+                }
+                previous_station = along;
+                previous_side = lateral;
+              }
+            }
+            if (max_offset >= 0.08)
+            {
+              const auto retry_start = ros::WallTime::now();
+              const double first_failure = learned_verification_failure.time_sec;
+              const auto original_planes = ploy_traj_opt_->getControlPoints();
+              ploy_traj_opt_->setConstraintPoints(learned_constraints);
+              Eigen::Matrix3d head, tail;
+              head << seed.getJuncPos(0), seed.getJuncVel(0), seed.getJuncAcc(0);
+              tail << seed.getJuncPos(pieces), seed.getJuncVel(pieces), seed.getJuncAcc(pieces);
+              double retry_cost = 0.0;
+              const bool solved = ploy_traj_opt_->optimizeTrajectory(head, tail, knots, seed.getDurations(), retry_cost);
+              MaplessVerificationFailure retry_failure;
+              MaplessCollisionWitness retry_hit;
+              MaplessBrakingPreview retry_preview;
+              bool passed = false;
+              if (solved && ros::Time::now().toSec() + 0.015 < mapless_candidate_deadline)
+              {
+                const auto retry = ploy_traj_opt_->getMinJerkOpt();
+                const auto path = retry.getTraj();
+                // MOCHA applies its normal dynamics and constraint checks to
+                // both seeds. Use the same independent observation gate too.
+                passed = verify_learned(path, retry_hit, retry_failure, adaptive ? &retry_preview : nullptr);
+                if (passed && ros::Time::now().toSec() + 0.008 < mapless_candidate_deadline)
+                {
+                  learned_candidate = retry;
+                  learned_cost = retry_cost;
+                  fast = path;
+                  verified = used_guide_retry = true;
+                  learned_witness = retry_hit;
+                  learned_verification_failure = retry_failure;
+                  preview = retry_preview;
+                }
+              }
+              if (!used_guide_retry)
+                ploy_traj_opt_->setConstraintPoints(original_planes);
+              ROS_INFO("DF_GUIDE_RETRY call=%llu original_t=%.3f retry_t=%.3f solved=%d first_half=%d passed=%d selected=%d ms=%.3f reason=%s",
+                       static_cast<unsigned long long>(neural_inference_calls_), first_failure,
+                       retry_failure.time_sec, solved, passed || retry_failure.time_sec > 0.50,
+                       passed, used_guide_retry, (ros::WallTime::now() - retry_start).toSec() * 1000.0,
+                       retry_failure.reason ? retry_failure.reason :
+                           (passed ? "passed" : solved ? "time_budget" : "mocha_rejected"));
+            }
+          }
+        }
         if (adaptive)
+        {
+          const double previous_cap = mapless_adaptive_speed_limit_;
+          const bool fresh = preview.scan_stamp > mapless_adaptive_scan_stamp_;
           updateMaplessSpeedLimit(preview, verified);
+          const bool clear_scan = preview.checked && verified && !learned_witness.valid &&
+              !std::isfinite(preview.speed_limit) && fresh;
+          const bool bypass_stale_cap = speed_release_enabled && clear_scan &&
+              mapless_adaptive_clear_scans_ >= 3 && std::isfinite(mapless_adaptive_speed_limit_);
+          if (bypass_stale_cap)
+            mapless_adaptive_speed_limit_ = std::numeric_limits<double>::infinity();
+          if (preview.checked || std::isfinite(previous_cap))
+            ROS_INFO("DF_SPEED_CAP source=%s before=%.3f after=%.3f live=%.3f checked=%d verified=%d fresh=%d clears=%d bypass=%d",
+                     observation_continuation ? "observation" : "normal", previous_cap,
+                     mapless_adaptive_speed_limit_, preview.speed_limit, preview.checked, verified,
+                     fresh, mapless_adaptive_clear_scans_, bypass_stale_cap);
+        }
         bool retimed_entry = false;
         double stretch = 1.0;
         double retime_through = 0.0;
@@ -3661,9 +4897,18 @@ namespace diff_planner
           // is clear. A hard braking coverage rejection can need a larger change.
           stretch = std::min(verified ? 1.55 : 2.0, peak / mapless_adaptive_speed_limit_);
         }
-        else if (!adaptive && !verified && braking_preview_s > 0.0 && has_network_planes &&
+        else if (!adaptive && !verified && braking_preview_s > 0.0 && has_network_guidance &&
                  !learned_witness.valid && learned_verification_failure.outside_fov && has_time())
           stretch = 1.5;
+        const bool brake_ray_retime = compare_handoff && adaptive && observation_continuation &&
+            !verified && !learned_witness.valid && learned_verification_failure.braking_probe &&
+            learned_verification_failure.has_ray_hit && has_time() &&
+            ros::Time::now().toSec() + 0.018 < mapless_candidate_deadline;
+        if (brake_ray_retime)
+        {
+          stretch = std::max(stretch, 1.30);
+          retime_through = std::max(retime_through, learned_verification_failure.time_sec + 0.25);
+        }
         if (stretch > 1.10)
         {
           // Keep state continuous at the switch and preserve the learned
@@ -3689,6 +4934,8 @@ namespace diff_planner
           if (slow.checkMaxVelRate(pp_.max_vel_ + 1e-6) &&
               slow.checkMaxAccRate(pp_.max_acc_ + 1e-6) && verify_learned(slow, slow_hit, slow_failure))
           {
+            if (brake_ray_retime)
+              ROS_INFO("DF_HANDOFF_MARGIN_RETIME verified stretch=%.2f", stretch);
             learned_candidate = slower;
             learned_verification_failure = MaplessVerificationFailure{};
             verified = retimed_entry = true;
@@ -3699,7 +4946,7 @@ namespace diff_planner
         const char *speed_trial = std::getenv("DF_FASTER_LEARNED_ENTRY");
         const bool measure_on_route = speed_trial && std::strcmp(speed_trial, "2") == 0;
         if ((measure_on_route || (speed_trial && std::strcmp(speed_trial, "1") == 0)) && verified &&
-            has_network_planes && observation_continuation && preparing_moving_candidate &&
+            has_network_guidance && observation_continuation && preparing_moving_candidate &&
             maplessObservationApproachActive() && !touch_goal &&
             ros::Time::now().toSec() + 0.020 < mapless_candidate_deadline)
         {
@@ -3935,7 +5182,7 @@ namespace diff_planner
           witness = learned_witness;
           nominal_seed = candidate;
           nominal_queries = learned_candidate.getInitConstraintPoints(getCpsNumPrePiece());
-          repair_seed_from_network = has_network_planes;
+          repair_seed_from_network = has_network_guidance;
         }
         // Passing above one measured surface return does not imply that the
         // vehicle is overtopping the obstacle. A verified lateral route may
@@ -3989,16 +5236,16 @@ namespace diff_planner
                      resume_clear_handoff, progress, exit_speed);
           }
         }
-        learned_side_valid = verified && (!observation_continuation || has_network_planes || resume_clear_handoff) &&
+        learned_side_valid = verified && (!observation_continuation || has_network_guidance || resume_clear_handoff) &&
             (!witness.valid || forward_progress(candidate) > 0.02);
         if (learned_side_valid)
         {
           store_candidate(learned_candidate, retimed_entry ? -1.0 : learned_cost, false,
                           resume_clear_handoff ? "clear_observation_handoff" :
-                          has_network_planes ? "learned_side" : "unguided_optimizer");
+                          has_network_guidance ? "learned_side" : "unguided_optimizer");
           best_side_score = side_score(candidate);
         }
-        else if (has_network_planes)
+        else if (has_network_guidance)
         {
           if (learned_verification_failure.incomplete_observation && !learned_witness.valid &&
               forward_progress(candidate) > 0.02)
@@ -4129,7 +5376,7 @@ namespace diff_planner
                   witness.trajectory_time_sec, learned_candidate.getTraj().getTotalDuration()))) -
               witness.obstacle_point).dot(mapless_route_intent_side_) <= 0.05)));
       const bool retry_alternate_side = mapless_observed_side_retry_ && !learned_side_valid &&
-                                        has_network_planes && repair_seed_from_network && witness.valid;
+                                        has_network_guidance && repair_seed_from_network && witness.valid;
       if ((mapless_geometry_detours_ || retry_alternate_side) && witness.valid && forward.squaredNorm() > 0.5 &&
           nominal_queries.cols() > 2 && should_try_sides)
       {
@@ -4306,7 +5553,7 @@ namespace diff_planner
           ConstraintPoints planes = learned_constraints;
           planes.points = nominal_queries;
           std::vector<bool> learned_rows(planes.cp_size, false);
-          if (has_network_planes)
+          if (has_network_guidance)
             for (int q = 0; q < planes.cp_size; ++q)
               learned_rows[q] = !planes.direction[q].empty();
           // The two sides have separate planes around this same obstacle.
@@ -4492,7 +5739,7 @@ namespace diff_planner
             !has_time() || !certify(candidate, false))
           return;
         store_candidate(solution, cost, true,
-                        has_network_planes ? "learned_overhead" : "verified_overhead");
+                        has_network_guidance ? "learned_overhead" : "verified_overhead");
       };
 
       if (mapless_geometry_detours_ && !candidate_selected && learned_solved)
@@ -4518,7 +5765,7 @@ namespace diff_planner
             try_overhead(solution, cost);
           else if (forward_progress(candidate) > 0.02 && certify(candidate, false))
             store_candidate(solution, cost, false,
-                            has_network_planes ? "learned_side_climb" : "verified_side_climb");
+                            has_network_guidance ? "learned_side_climb" : "verified_side_climb");
         }
       }
       if (!candidate_selected && witness.valid && sides_tried == 2 &&
@@ -5038,8 +6285,8 @@ namespace diff_planner
       viewpoint_witness = witness;
       ROS_INFO("Mapless candidate selection: side_attempts=%u side_admissible=%d overhead_admissible=%d source=%s learned_solved=%d learned_usable=%d",
                sides_tried, candidate_selected && !use_overhead_candidate, use_overhead_candidate,
-               selected_source, has_network_planes && learned_solved,
-               has_network_planes && learned_side_valid);
+               selected_source, has_network_guidance && learned_solved,
+               has_network_guidance && learned_side_valid);
     }
 
     use_learned_prefix = std::strcmp(selected_source, "learned_observed_prefix") == 0;
@@ -5122,6 +6369,15 @@ namespace diff_planner
           const double delta = std::remainder(std::atan2(direction.y(), direction.x()) - yaw, turn);
           *observation_yaw = yaw + (std::abs(delta) > 0.25
               ? std::max(-1.25, std::min(1.25, delta)) : 0.70);
+          if(active128() && viewpoint_witness.valid && !nominal_failure.outside_fov &&
+             !learned_verification_failure.outside_fov){
+            const Eigen::Vector2d goal128=(local_target_pt-start_pt).head<2>();
+            const double cross=direction.x()*goal128.y()-direction.y()*goal128.x();
+            const double side=cross<0?-1.0:1.0;
+            const double offset=std::remainder(delta+side*0.80,turn);
+            *observation_yaw=yaw+std::max(-1.25,std::min(1.25,offset));
+            ROS_INFO("DF_P128_SCAN delta=%.4f",*observation_yaw-yaw);
+          }
         }
       }
       if (have_viewpoint)
@@ -5155,8 +6411,55 @@ namespace diff_planner
     }
     const bool use_turn_look = std::isfinite(turn_look_yaw) &&
         std::strcmp(selected_source, "learned_side") == 0;
+    bool retain_active_for_margin = five_frame_review_active_;
+    const auto &active = traj_.local_traj;
+    const double old_from = planned_switch_time - active.start_time;
+    if ((compare_handoff || five_frame_review_active_) && mapless_mode_ && observation_continuation &&
+        optimizer_success && candidate_selected && !maplessObservationApproachActive() &&
+        !maplessBrakingActive() && !mapless_emergency_hold_latched_ &&
+        !touch_goal && !use_learned_prefix && !use_ring_approach && !use_turn_look &&
+        planned_switch_time >= ros::Time::now().toSec() + 0.016 &&
+        active.traj_id > 0 && old_from >= 0.0 && old_from < active.duration)
+    {
+      // Compare the two paths at the agreed switch using the same observation
+      // cutoff. ROS can receive new scans while checking, so accept the margin
+      // comparison only if both calls saw the same observation history.
+      const double comparison_window = five_frame_review_active_ ? 2.80 : 0.50;
+      const double observation_cutoff = ros::Time::now().toSec();
+      const auto old_path = active.traj;
+      const auto new_path = best_MJO.getTraj();
+      MaplessVerificationTrace old_trace, new_trace;
+      MaplessVerificationFailure old_failure, new_failure;
+      const double old_window = std::min(comparison_window, active.duration - old_from);
+      const double new_window = std::min(comparison_window, new_path.getTotalDuration());
+      const bool old_pass = verifyMaplessTrajectory(old_path, planned_switch_time, old_from,
+          old_window, false, nullptr, nullptr, true, &old_failure, &old_trace, true, false, 0.0,
+          mapless_active_look_yaw_, nullptr, false, observation_cutoff);
+      const bool new_pass = verifyMaplessTrajectory(new_path, planned_switch_time, 0.0,
+          new_window, false, nullptr, nullptr, true, &new_failure, &new_trace, true, false, 0.0,
+          std::numeric_limits<double>::quiet_NaN(), nullptr, false, observation_cutoff);
+      const bool paired = !old_trace.ray_stamps.empty() && !old_trace.odom_stamps.empty() &&
+          old_trace.ray_stamps == new_trace.ray_stamps && old_trace.odom_stamps == new_trace.odom_stamps &&
+          old_trace.command_stamp == new_trace.command_stamp &&
+          old_trace.command_yaw == new_trace.command_yaw && old_trace.command_rate == new_trace.command_rate;
+      const double old_clear = old_pass ? old_window : std::max(0.0, old_failure.checked_through_sec - old_from);
+      const double new_clear = new_pass ? new_window : std::max(0.0, new_failure.checked_through_sec);
+      const double reserve = std::max(0.30, planned_switch_time - observation_cutoff + 0.20);
+      // Only defer an advisory switch while the old route has verified room.
+      // A failed old-path check never vetoes the normal activation path.
+      retain_active_for_margin = paired && old_pass && old_clear >= reserve &&
+          new_clear < old_clear + 0.10;
+      if (five_frame_review_active_)
+        retain_active_for_margin = !paired || new_clear < old_clear + 0.12;
+      ROS_INFO("DF_HANDOFF_MARGIN old_id=%d source=%s paired=%d old_pass=%d new_pass=%d "
+               "old_s=%.3f new_s=%.3f retain=%d old_reason=%s new_reason=%s",
+               active.traj_id, selected_source, paired, old_pass, new_pass,
+               old_clear, new_clear, retain_active_for_margin,
+               old_failure.reason ? old_failure.reason : "none",
+               new_failure.reason ? new_failure.reason : "none");
+    }
     bool trajectory_accepted = false;
-    if (optimizer_success && candidate_selected)
+    if (optimizer_success && candidate_selected && !retain_active_for_margin)
       trajectory_accepted = setLocalTrajFromOpt(best_MJO, touch_goal && !use_learned_prefix, planned_switch_time,
                                                 use_learned_prefix || use_ring_approach ||
                                                     use_braking_candidate || use_viewpoint_candidate,
@@ -5165,10 +6468,32 @@ namespace diff_planner
                                                     std::strcmp(selected_source, "unguided_optimizer") == 0,
                                                 braking_preview_s, use_turn_look ? turn_look_yaw : viewpoint.look_yaw,
                                                 use_deferred_candidate || use_learned_prefix);
-    if (!trajectory_accepted && optimizer_success && candidate_selected &&
+    if (!trajectory_accepted && !retain_active_for_margin && optimizer_success && candidate_selected &&
         (std::strcmp(selected_source, "learned_side") == 0 ||
          std::strcmp(selected_source, "learned_flow_alternate") == 0))
       deferMaplessRoute(best_MJO.getTraj(), touch_goal);
+    if (cache_guides)
+    {
+      const bool guide_committed = initial_guide_verified && trajectory_accepted &&
+          std::strcmp(selected_source, "learned_side") == 0 && world_guide.size() == 8 &&
+          !use_learned_prefix && !use_braking_candidate && !use_viewpoint_candidate;
+      if (guide_committed && !guide_reused)
+      {
+        cached_world_guide_ = world_guide;
+        cached_guide_origin_ = start_pt;
+        cached_guide_target_ = cstr_pts.col(cstr_pts.cols() - 1);
+        cached_guide_stamp_ = plan_stamp_sec;
+        cached_guide_touch_goal_ = touch_goal;
+      }
+      else if (!guide_committed)
+      {
+        cached_world_guide_.clear();
+        if (guide_reused)
+          ROS_INFO("DF_GUIDE_CACHE_INVALIDATED failed_handoff=1");
+      }
+      if (guide_committed && guide_reused)
+        ROS_INFO("DF_GUIDE_CACHE_COMMIT id=%d", traj_.local_traj.traj_id);
+    }
     if (mapless_mode_ && optimizer_success && candidate_selected)
     {
       if (use_nominal_candidate)
@@ -5179,10 +6504,45 @@ namespace diff_planner
         selected_source = "observed_braking_segment";
       else if (use_viewpoint_candidate)
         selected_source = "observed_viewpoint_segment";
+      proposal.finish(initial_guide_verified && trajectory_accepted,guide_reused,use_learned_prefix,selected_source,world_guide.size());
+      diag::log("source",trajectory_accepted?traj_.local_traj.traj_id:0,0,0,selected_source);
       ROS_INFO("Mapless handoff: source=%s accepted=%d trajectory_id=%d wall_ms=%.3f",
                selected_source, trajectory_accepted, trajectory_accepted ? traj_.local_traj.traj_id : 0,
                (ros::WallTime::now() - replan_wall_start).toSec() * 1000.0);
     }
+    if (used_observed_entry)
+      ROS_INFO("DF_OBS_ENTRY_HANDOFF call=%llu committed=%d trajectory_id=%d",
+               static_cast<unsigned long long>(neural_inference_calls_),
+               trajectory_accepted && std::strcmp(selected_source, "learned_side") == 0,
+               trajectory_accepted ? traj_.local_traj.traj_id : 0);
+    if (trajectory_accepted && continuous_bend_candidate.getPieceNum() > 0)
+    {
+      const auto path = best_MJO.getTraj();
+      const double duration = continuous_bend_candidate.getTotalDuration();
+      bool same_curve = std::abs(path.getTotalDuration() - duration) < 1e-8;
+      for (double fraction : {0.15, 0.40, 0.70, 0.95})
+        same_curve = same_curve &&
+            (path.getPos(fraction * duration) -
+             continuous_bend_candidate.getPos(fraction * duration)).norm() < 1e-8;
+      if (same_curve)
+        ROS_INFO("DF_CONTINUOUS_BEND_COMMIT source=%s trajectory_id=%d", selected_source,
+                 traj_.local_traj.traj_id);
+    }
+    if (trajectory_accepted && column_entry_candidate.getPieceNum() > 0)
+    {
+      const auto path = best_MJO.getTraj();
+      const double duration = column_entry_candidate.getTotalDuration();
+      bool same_curve = std::abs(path.getTotalDuration() - duration) < 1e-8;
+      for (double fraction : {0.15, 0.40, 0.70, 0.95})
+        same_curve = same_curve && (path.getPos(fraction * duration) -
+            column_entry_candidate.getPos(fraction * duration)).norm() < 1e-8;
+      if (same_curve)
+        ROS_INFO("DF_COLUMN_ENTRY_COMMIT source=%s trajectory_id=%d", selected_source, traj_.local_traj.traj_id);
+    }
+    if (used_guide_retry)
+      ROS_INFO("DF_GUIDE_RETRY_HANDOFF committed=%d trajectory_id=%d",
+               trajectory_accepted && std::strcmp(selected_source, "learned_side") == 0,
+               trajectory_accepted ? traj_.local_traj.traj_id : 0);
     if (faster_learned_entry && trajectory_accepted && std::strcmp(selected_source, "learned_side") == 0)
       ROS_INFO("DF_FASTER_ENTRY committed trajectory_id=%d", traj_.local_traj.traj_id);
     if (trajectory_accepted && use_turn_look)
@@ -5191,6 +6551,16 @@ namespace diff_planner
     flag_success = trajectory_accepted;
     if (trajectory_accepted)
     {
+      const char *review_trial = std::getenv("DF_TRIAL_FIVE_REVIEW");
+      if (review_trial && std::strcmp(review_trial, "1") == 0 && first_trajectory &&
+          neural_inference_calls_ > initial_inference_calls && last_successful_cloud_frames_ < 5 &&
+          (std::strcmp(selected_source, "learned_side") == 0 ||
+           std::strcmp(selected_source, "learned_flow_alternate") == 0))
+      {
+        five_frame_review_id_ = traj_.local_traj.traj_id;
+        five_frame_review_deadline_ = ros::Time::now().toSec() + 0.80;
+        ROS_INFO("DF_FIVE_REVIEW_ARM id=%d frames=%zu", five_frame_review_id_, last_successful_cloud_frames_);
+      }
       if (!use_viewpoint_candidate && !use_braking_candidate && !use_ring_approach && !use_learned_prefix)
         mapless_deferred_route_stamp_ = 0.0;
       mapless_ring_approach_active_ = use_ring_approach;
@@ -5216,8 +6586,12 @@ namespace diff_planner
         mapless_ring_approach_center_ = fitted_ring.center;
         mapless_ring_approach_attempt_stamp_ = ros::Time::now().toSec();
       }
+      mapless_verified_bypass_id_ = -1;
       if (pending_route_intent)
       {
+        if (std::strcmp(selected_source, "learned_side") == 0 ||
+            std::strcmp(selected_source, "learned_flow_alternate") == 0)
+          mapless_verified_bypass_id_ = traj_.local_traj.traj_id;
         mapless_route_intent_active_ = true;
         mapless_route_intent_has_exit_ = pending_intent_has_exit;
         mapless_route_intent_obstacle_ = pending_intent_obstacle;
@@ -5610,11 +6984,28 @@ namespace diff_planner
       return false;
     const double verification_horizon = mapless_emergency_hold_latched_ ? traj.getTotalDuration()
         : extended_preview ? mapless_verification_horizon_ + mapless_replan_period_s_ : -1.0;
+    const char *trace_env = std::getenv("DF_HANDOFF_TRACE");
+    const bool trace_candidate = trace_env && std::strcmp(trace_env, "1") == 0;
+    MaplessVerificationFailure commit_failure;
+    MaplessCollisionWitness commit_hit;
+    diag::Commit commit132;
+    std::vector<Pose129> actual129;
+    actual129.reserve(64);
+    struct Capture129 {
+      explicit Capture129(std::vector<Pose129>& p){capture129=&p;}
+      ~Capture129(){capture129=nullptr;}
+    } trace129(actual129);
     const bool candidate_observed = !mapless_mode_ || verifyMaplessTrajectory(
-        traj, validation_start_time, 0.0, verification_horizon, true, nullptr, nullptr,
-        require_full_observation, nullptr,
+        traj, validation_start_time, 0.0, verification_horizon, true, nullptr,
+        trace_candidate ? &commit_hit : nullptr,
+        require_full_observation, trace_candidate ? &commit_failure : nullptr,
         activation_trace ? &activation_trace->candidate : nullptr, false, touch_goal || check_known_hits_to_end,
         braking_preview_s, look_yaw);
+    diag::log("T17",candidate_observed);
+    capture129=nullptr;
+    if (mapless_mode_)
+      ROS_INFO("DF_SPEED_SWITCH_GATE old_id=%d checked=%d requested=%.6f planned_v=%.3f",
+               traj_.local_traj.traj_id, candidate_observed, planned_switch_time, traj.getVel(0.0).norm());
     if (activation_trace)
     {
       activation_trace->candidate_checked = mapless_mode_;
@@ -5622,11 +7013,30 @@ namespace diff_planner
     }
     if (!candidate_observed)
     {
+      if (trace_candidate)
+      {
+        const auto point = commit_hit.obstacle_point;
+        const auto at = traj.getPos(std::max(0.0, std::min(traj.getTotalDuration(), commit_failure.time_sec)));
+        ROS_INFO("DF_HANDOFF_COMMIT_REJECT call=%llu old_id=%d t=%.3f known=%d hit=%.3f,%.3f,%.3f body=%.3f,%.3f,%.3f reason=%s",
+                 static_cast<unsigned long long>(neural_inference_calls_), traj_.local_traj.traj_id,
+                 commit_failure.time_sec, commit_hit.valid, point.x(), point.y(), point.z(),
+                 at.x(), at.y(), at.z(), commit_failure.reason ? commit_failure.reason : "none");
+      }
       ROS_WARN_THROTTLE(1.0, "Mapless trajectory rejected before activation: current observations do not certify %s",
                         mapless_emergency_hold_latched_ ? "the full recovery trajectory" : "the execution horizon");
       return false;
     }
     const double activation_time = ros::Time::now().toSec();
+    if(mapless_mode_ && planned_switch_time==0.0 && arm128()!="control" && late128() &&
+       (returned128<0 && guard128)){
+      ROS_INFO("DF_P128_LATE_COMMIT elapsed_ms=%.2f",1000*(ros::WallTime::now().toSec()-started128));
+      return false;
+    }
+    if (five_frame_review_active_ && activation_time > five_frame_review_deadline_)
+    {
+      ROS_INFO("DF_FIVE_REVIEW_DEADLINE missed at commit");
+      return false;
+    }
     if (activation_trace)
       activation_trace->activation_time = activation_time;
     if (mapless_mode_ && planned_switch_time > 0.0 &&
@@ -5690,6 +7100,19 @@ namespace diff_planner
     // does not cover inference/optimization, publisher delivery, server ack,
     // or measured vehicle acceleration continuity.
     traj_.setLocalTraj(traj, pts_to_check, mapless_mode_ ? activation_time : validation_start_time);
+    diag::log("commit",traj_.local_traj.traj_id);
+    if(mapless_mode_ && !actual129.empty()){
+      std::ostringstream buf;
+      buf<<std::fixed<<std::setprecision(6);
+      for(const auto& x:actual129)buf<<" "<<x.t<<","<<x.p.x()<<","<<x.p.y()<<","<<x.p.z()
+        <<","<<x.q.x()<<","<<x.q.y()<<","<<x.q.z()<<","<<x.q.w();
+      ROS_INFO("DF_P129_POSE id=%d start=%.9f poses=%s",traj_.local_traj.traj_id,activation_time,buf.str().c_str());
+    }
+    if (!startup_trajectory_published_)
+    {
+      startup_trajectory_published_ = true;
+      ROS_INFO("DF_STARTUP_FIRST_COMMIT id=%d", traj_.local_traj.traj_id);
+    }
     mapless_active_look_yaw_ = look_yaw;
     if (!require_full_observation || std::isfinite(look_yaw))
       mapless_pending_look_stamp_ = 0.0;
@@ -5838,3 +7261,7 @@ namespace diff_planner
   }
 
 } // namespace diff_planner
+
+// e09bdb445f75da23ec1e2385df78ab82293e4f09b2119fe9eece290819ebc498
+
+// c8f704c4516e4cd00fb5ca122711fb489ea51346cda7fb0ee93848886cb91039

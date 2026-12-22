@@ -1,3 +1,5 @@
+#include <optimizer/guide8_trace.hpp>
+// dc8566bb0aaefd7550b4b5342ac2fb99d416fca04c62339b7dae8858dfa05469
 #include <nav_msgs/Odometry.h>
 #include <geometry_msgs/PointStamped.h>
 #include <traj_utils/PolyTraj.h>
@@ -10,7 +12,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <plan_manage/trajectory_execution_model.hpp>
+#include "shared.hpp"
+// 577558cd44f37a8bed50e647f44706d495116a0cda1f5ecea632ee3e18a74e97
 
 using namespace Eigen;
 
@@ -95,6 +98,7 @@ void yawCallback(const quadrotor_msgs::PositionCommandPtr msg)
 
 void acceptPolyTraj(const traj_utils::PolyTraj &trajectory, double look_yaw)
 {
+  diag::log("T19",trajectory.traj_id);
   const auto *msg = &trajectory;
   if (emergency_hold_barrier_set_ && msg->start_time <= emergency_hold_barrier_)
   {
@@ -167,15 +171,21 @@ std::pair<double, double> calculate_yaw(double t_cur, Eigen::Vector3d &pos, doub
   double yaw_temp = dir.norm() > 0.1
                         ? atan2(dir(1), dir(0))
                         : last_yaw_;
-  if (motion_aligned_yaw_)
+  const char *yaw_source = "position_lookahead";
+  if (motion_aligned_yaw_) {
     yaw_temp = diff_planner::executionMotionYaw(*traj_, t_cur, traj_duration_, last_yaw_);
-  if (std::isfinite(observation_look_yaw_))
+    yaw_source = "motion";
+  }
+  if (std::isfinite(observation_look_yaw_)) {
     yaw_temp = observation_look_yaw_;
+    yaw_source = "observation";
+  }
   else if (receive_yaw_ && yaw_custom_ > -100.0)
   { 
     if ((ros::Time::now() - receive_yaw_time_).toSec() < 0.5)
     {
       yaw_temp = yaw_custom_;
+      yaw_source = "external";
     }
     else
     {
@@ -185,6 +195,35 @@ std::pair<double, double> calculate_yaw(double t_cur, Eigen::Vector3d &pos, doub
 
   const auto state = diff_planner::executionYawStep(
       {last_yaw_, last_yawdot_}, yaw_temp, std::max(1e-6, dt));
+  static const bool trace_yaw = [] {
+    const char *value = std::getenv("DF_TRACE_YAW_TARGET");
+    return value && value[0] == '1' && value[1] == '\0';
+  }();
+  if (trace_yaw) {
+    ROS_INFO_ONCE("DF_YAW_CONFIG low_speed_heading=%d low_speed_hold=%d smooth_rate=%d",
+                  diff_planner::useLowSpeedHeading(), diff_planner::useLowSpeedHeadingHold(),
+                  diff_planner::useSmoothYawRate());
+    static ros::Time last_trace;
+    static int last_trace_id = -1;
+    static double last_target = 0.0;
+    const ros::Time now = ros::Time::now();
+    const double target_delta = std::remainder(yaw_temp - last_target, 2.0 * M_PI);
+    if (traj_id_ != last_trace_id || (now - last_trace).toSec() >= 0.04 ||
+        std::abs(target_delta) >= 0.35) {
+      const Eigen::Vector2d velocity = traj_->getVel(t_cur).head<2>();
+      const Eigen::Vector2d ahead =
+          (traj_->getPos(std::min(traj_duration_, t_cur + 0.8)) - pos).head<2>();
+      ROS_INFO("DF_YAW_TARGET id=%d source=%s traj_t=%.3f speed=%.3f ahead_dist=%.3f "
+               "velocity_yaw=%.4f ahead_yaw=%.4f target=%.4f previous=%.4f command=%.4f "
+               "previous_rate=%.4f command_rate=%.4f dt=%.4f",
+               traj_id_, yaw_source, t_cur, velocity.norm(), ahead.norm(),
+               std::atan2(velocity.y(), velocity.x()), std::atan2(ahead.y(), ahead.x()),
+               yaw_temp, last_yaw_, state.yaw, last_yawdot_, state.rate, dt);
+      last_trace = now;
+      last_trace_id = traj_id_;
+      last_target = yaw_temp;
+    }
+  }
   last_yaw_ = state.yaw;
   last_yawdot_ = state.rate;
   yaw_yawdot.first = state.yaw;
@@ -215,6 +254,7 @@ void publish_cmd(Vector3d p, Vector3d v, Vector3d a, Vector3d j, double y, doubl
   cmd.jerk.z = j(2);
   cmd.yaw = y;
   cmd.yaw_dot = yd;
+  static int last132=-1;if(traj_id_>0 && last132!=traj_id_){diag::log("T20",traj_id_,cmd.header.stamp.toNSec());last132=traj_id_;}
   pos_cmd_pub.publish(cmd);
 
   last_pos_ = p;
@@ -406,6 +446,7 @@ int main(int argc, char **argv)
 
   nh.param("traj_server/time_forward", time_forward_, -1.0);
   nh.param("traj_server/motion_aligned_yaw", motion_aligned_yaw_, false);
+  ROS_INFO("P130_SERVER unified=%d",int(diff_planner::unified130()));
   last_yaw_ = 0.0;
   last_yawdot_ = 0.0;
 

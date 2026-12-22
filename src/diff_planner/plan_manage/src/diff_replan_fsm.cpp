@@ -1,3 +1,7 @@
+#include <optimizer/guide8_trace.hpp>
+// dc8566bb0aaefd7550b4b5342ac2fb99d416fca04c62339b7dae8858dfa05469
+#include <cstring>
+#include <cstdlib>
 
 #include <plan_manage/diff_replan_fsm.h>
 #include <plan_manage/mapless_activation_contract.hpp>
@@ -7,6 +11,10 @@
 namespace diff_planner
 {
 
+  static bool rolling131(){
+    static const bool on=std::getenv("DF_P131_ROLL") && !std::strcmp(std::getenv("DF_P131_ROLL"),"1");
+    return on;
+  }
   void DiffReplanFSM::init(ros::NodeHandle &nh)
   {
     node_ = nh;
@@ -19,6 +27,7 @@ namespace diff_planner
 
     /*  fsm param  */
     nh.param("fsm/flight_type", target_type_, -1);
+    ROS_INFO("P131_FSM rolling=%d",int(rolling131()));
     nh.param("fsm/thresh_replan_time", replan_thresh_, -1.0);
     nh.param("fsm/planning_horizon", planning_horizen_, -1.0);
     nh.param("fsm/emergency_time", emergency_time_, 1.0);
@@ -332,6 +341,21 @@ namespace diff_planner
                    braking ? "braking segment" : "observation approach");
           changeFSMExecState(GEN_NEW_TRAJ, braking ? "MAPLESS_BRAKING" : "MAPLESS_OBSERVATION");
         }
+        else if (rolling131() && braking && t_cur>=0.05 && t_cur<=0.12 &&
+                 info->duration-t_cur>mapless_plan_latency_estimate_s_+0.08 &&
+                 !planner_manager_->maplessEmergencyHoldActive() &&
+                 planner_manager_->latestMaplessCloudStamp()>std::max(info->start_time,last_mapless_plan_cloud_stamp_)){
+          static thread_local int brake131=-1;
+          if(brake131!=info->traj_id){
+            brake131=info->traj_id;
+            ROS_INFO("P131_BRAKE_RETRY id=%d",brake131);
+            if(planFromLocalTraj(1)){
+              replan_fail_count_=0;
+              ROS_INFO("P131_BRAKE_ACCEPT old=%d",brake131);
+              break;
+            }
+          }
+        }
         else if (braking && t_cur > 0.12 && info->duration - t_cur > mapless_plan_latency_estimate_s_ + 0.08)
           changeFSMExecState(REPLAN_TRAJ, "MAPLESS_BRAKING");
         else if (observation_approach && !braking && !close_to_current_traj_end)
@@ -350,8 +374,20 @@ namespace diff_planner
               latest_scan >= last_mapless_plan_cloud_stamp_ + scan_interval_s;
           // Fresh scans may support a normal route before this verified stop
           // ends. If the handoff fails, keep following the observation move.
-          if (latest_scan > last_mapless_plan_cloud_stamp_ && (aligned_scan || scheduled_retry))
+          // One extra opportunity per observation segment. Never plan on the same
+          // scan, during emergency hold, or past the existing close-to-end guard.
+          static thread_local int tried131=-1;
+          const double remaining131=info->duration-t_cur;
+          const bool extra131=rolling131() && !aligned_scan && !scheduled_retry &&
+              tried131!=info->traj_id && !planner_manager_->maplessEmergencyHoldActive() &&
+              t_cur>=0.12 && remaining131<=mapless_plan_latency_estimate_s_+0.55 &&
+              latest_scan>=last_mapless_plan_cloud_stamp_+0.05 && latest_scan>=info->start_time+0.10;
+          if (latest_scan > last_mapless_plan_cloud_stamp_ && (aligned_scan || scheduled_retry || extra131))
           {
+            if(extra131){
+              tried131=info->traj_id;
+              ROS_INFO("P131_RETRY id=%d remaining=%.4f",tried131,remaining131);
+            }
             if (aligned_scan)
             {
               mapless_look_retried_traj_id_ = info->traj_id;
@@ -360,6 +396,7 @@ namespace diff_planner
             ROS_INFO("Mapless trying a rolling handoff during an observation move");
             if (planFromLocalTraj(1, true))
             {
+              if(extra131) ROS_INFO("P131_ACCEPT old=%d",tried131);
               if (planner_manager_->maplessLearnedPrefixActive())
                 ROS_INFO("Mapless switched to a learned prefix before the observation stop");
               else
@@ -369,9 +406,74 @@ namespace diff_planner
           }
         }
       }
+      else if (mapless && std::getenv("DF_EARLY_BYPASS_PLAN") &&
+               std::strcmp(std::getenv("DF_EARLY_BYPASS_PLAN"), "1") == 0 &&
+               have_target_ && !have_new_target_ && !touch_the_goal &&
+               !close_to_current_traj_end && !planner_manager_->maplessEmergencyHoldActive() &&
+               info->traj_id != mapless_prefix_checked_id_ &&
+               t_cur >= std::max(0.10, replan_start_time - 0.12) && t_cur < replan_start_time &&
+               planner_manager_->maplessUnfinishedBypass(pos, ros::Time::now().toSec(), info->traj_id))
+      {
+        const double extra = std::min(0.12, replan_start_time - t_cur);
+        const double horizon = extra + std::max(0.12, mapless_plan_latency_estimate_s_) + 0.12;
+        if (extra >= 0.04 && info->duration - t_cur >= horizon + 0.08)
+        {
+          const int old_id = info->traj_id;
+          mapless_prefix_checked_id_ = old_id;
+          MaplessVerificationFailure failure;
+          const bool old_clear = planner_manager_->verifyMaplessTrajectory(info->traj, info->start_time,
+              t_cur, horizon, true, nullptr, nullptr, true, &failure, nullptr, true);
+          ROS_INFO("DF_EARLY_BYPASS trigger id=%d old_clear=%d lead_s=%.3f reason=%s",
+                   old_id, old_clear, extra, failure.reason ? failure.reason : "none");
+          if (old_clear)
+          {
+            const bool result = planFromLocalTraj(1, false, extra);
+            const int new_id = planner_manager_->traj_.local_traj.traj_id;
+            ROS_INFO("DF_EARLY_BYPASS outcome old_id=%d new_id=%d accepted=%d braking=%d",
+                     old_id, new_id, result, planner_manager_->maplessBrakingActive());
+            if (result)
+              break;
+          }
+        }
+      }
       else if (t_cur > replan_start_time || (!touch_the_goal && close_to_current_traj_end)) // case 3: time to perform next replan
       {
-        changeFSMExecState(REPLAN_TRAJ, "FSM");
+        // Simulation experiment: defer one periodic replan if the actual active
+        // polynomial was rechecked through the new planning/braking window.
+        // The independent collision timer still runs and can replan immediately.
+        const char *keep_trial = std::getenv("DF_KEEP_VERIFIED_BYPASS");
+        const double now = ros::Time::now().toSec();
+        bool keep = false;
+        if (mapless && keep_trial && std::strcmp(keep_trial, "1") == 0 &&
+            have_target_ && !have_new_target_ && !close_to_current_traj_end &&
+            !planner_manager_->maplessEmergencyHoldActive() &&
+            planner_manager_->maplessUnfinishedBypass(pos, now, info->traj_id))
+        {
+          if (mapless_prefix_checked_id_ == info->traj_id)
+            keep = now < mapless_prefix_keep_until_;
+          else
+          {
+            mapless_prefix_checked_id_ = info->traj_id;
+            mapless_prefix_keep_until_ = 0.0;
+            constexpr double additional_exec_sec = 0.30;
+            const double horizon = additional_exec_sec +
+                std::max(0.12, mapless_plan_latency_estimate_s_) + 0.12;
+            if (t_cur >= 0.0 && info->duration - t_cur >= horizon + 0.08)
+            {
+              MaplessVerificationFailure failure;
+              keep = planner_manager_->verifyMaplessTrajectory(info->traj, info->start_time,
+                  t_cur, horizon, true, nullptr, nullptr, true, &failure,
+                  nullptr, true);
+              if (keep)
+                mapless_prefix_keep_until_ = now + additional_exec_sec;
+              ROS_INFO("DF_KEEP_ACTIVE_PREFIX id=%d kept=%d hold_s=%.2f horizon_s=%.3f reason=%s",
+                       info->traj_id, keep, additional_exec_sec, horizon,
+                       failure.reason ? failure.reason : "none");
+            }
+          }
+        }
+        if (!keep)
+          changeFSMExecState(REPLAN_TRAJ, "FSM");
       }
       // An accepted observation move deliberately keeps the same local goal.
       // Let it finish while odometry follows the bounded, verified segment.
@@ -570,7 +672,13 @@ namespace diff_planner
       const double checked_t = std::max(0.0, std::min(info->duration, t_cur));
       // Reserve time for another observation and the next safety callback in
       // addition to the measured planning and handoff time.
-      const double handoff_lead = mapless_plan_latency_estimate_s_ + mapless_handoff_observation_lead_s_;
+      const char *margin_trial = std::getenv("DF_HANDOFF_MARGIN_TRIAL");
+      const bool earlier_margin_preview = margin_trial && std::strcmp(margin_trial, "1") == 0 &&
+          !planner_manager_->maplessObservationApproachActive() && info->traj.getVel(checked_t).norm() >= 0.45;
+      // Budget another scan at cruising speed so the advisory replan can
+      // begin while the currently executing bend still has room to react.
+      const double handoff_lead = mapless_plan_latency_estimate_s_ +
+          mapless_handoff_observation_lead_s_ + (earlier_margin_preview ? 0.10 : 0.0);
       constexpr double fresh_scan_interval = 0.10;
       const bool preview_handoff = mapless_early_handoff_ && have_target_ &&
           exec_state_ == EXEC_TRAJ && !planner_manager_->maplessBrakingActive() &&
@@ -644,6 +752,19 @@ namespace diff_planner
         }
       }
 
+      if (have_target_ && exec_state_ == EXEC_TRAJ && !have_new_target_ &&
+          !planner_manager_->maplessBrakingActive() &&
+          planner_manager_->beginFiveFrameStartupReview(info->traj_id, ros::Time::now().toSec()))
+      {
+        const int old_id = info->traj_id;
+        ROS_INFO("DF_FIVE_REVIEW_BEGIN old_id=%d", old_id);
+        const bool accepted = planFromLocalTraj(1, true);
+        planner_manager_->finishFiveFrameStartupReview();
+        ROS_INFO("DF_FIVE_REVIEW_END old_id=%d accepted=%d active_id=%d",
+                 old_id, accepted, planner_manager_->traj_.local_traj.traj_id);
+        return;
+      }
+
       if (preview_handoff && preview.first_limited_time_sec <= handoff_lead &&
           preview.scan_stamp >= last_mapless_plan_cloud_stamp_ + fresh_scan_interval)
       {
@@ -652,6 +773,10 @@ namespace diff_planner
         // Both sides of any actual switch are still checked at commit time.
         ROS_INFO("Mapless early handoff: trajectory_id=%d braking margin limited in %.3fs (lead %.3fs)",
                  info->traj_id, preview.first_limited_time_sec, handoff_lead);
+        if (earlier_margin_preview &&
+            preview.first_limited_time_sec > handoff_lead - 0.10)
+          ROS_INFO("DF_HANDOFF_MARGIN_EARLY old_id=%d left_s=%.3f lead_s=%.3f",
+                   info->traj_id, preview.first_limited_time_sec, handoff_lead);
         const bool accepted = planFromLocalTraj(1, true);
         ROS_INFO("Mapless early handoff result: accepted=%d trajectory_id=%d",
                  accepted, planner_manager_->traj_.local_traj.traj_id);
@@ -802,13 +927,14 @@ namespace diff_planner
     traj_utils::PolyTraj poly_msg;
     traj_utils::MINCOTraj MINCO_msg;
     polyTraj2ROSMsg(poly_msg, MINCO_msg);
+    diag::log("T18",poly_msg.traj_id);
     poly_traj_pub_.publish(poly_msg);
     broadcast_ploytraj_pub_.publish(MINCO_msg);
     return true;
   }
 
   bool DiffReplanFSM::callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj,
-                                       double planned_switch_time, bool observation_continuation)
+                                       double planned_switch_time, bool observation_continuation, bool early_side_gate)
   {
     const ros::Time planning_started = ros::Time::now();
     const bool mapless = planner_manager_->isMaplessMode();
@@ -841,17 +967,20 @@ namespace diff_planner
       node_.getParamCached("mapless/simulation_yaw_observation", allow_yaw_scan);
     }
     double observation_yaw = std::numeric_limits<double>::quiet_NaN();
+    const int old_id = planner_manager_->traj_.local_traj.traj_id;
     bool plan_success = planner_manager_->reboundReplan(
         start_pt_, start_vel_, start_acc_,
         proposed_target, proposed_velocity,
         (have_new_target_ || flag_use_poly_init),
         flag_randomPolyTraj, proposed_touch_goal, planned_switch_time,
         allow_yaw_scan ? &observation_yaw : nullptr, observation_continuation,
-        mapless_observation_traj_pub_ && mapless_observation_traj_pub_.getNumSubscribers() > 0);
+        mapless_observation_traj_pub_ && mapless_observation_traj_pub_.getNumSubscribers() > 0, early_side_gate);
 
+    const bool retained = mapless && plan_success && old_id > 0 &&
+                          old_id == planner_manager_->traj_.local_traj.traj_id;
     if (mapless)
     {
-      if (plan_success)
+      if (plan_success && !retained)
       {
         // A sensor-verified approach can end short of the nominal target.
         const auto &accepted = planner_manager_->traj_.local_traj;
@@ -859,7 +988,7 @@ namespace diff_planner
         local_target_vel_ = accepted.traj.getVel(accepted.duration);
         touch_goal_ = proposed_touch_goal && (local_target_pt_ - final_goal_).norm() < 1e-2;
       }
-      if (!plan_success || planner_manager_->maplessObservationApproachActive() ||
+      if (!plan_success || retained || planner_manager_->maplessObservationApproachActive() ||
           planner_manager_->maplessBrakingActive())
       {
         // getLocalTarget advances the cursor for warm-starting the solve.
@@ -886,9 +1015,9 @@ namespace diff_planner
 
     have_new_target_ = false;
 
-    if (plan_success)
+    if (plan_success && !retained)
       publishLocalTrajectory();
-    else if (allow_yaw_scan && std::isfinite(observation_yaw))
+    else if (!plan_success && allow_yaw_scan && std::isfinite(observation_yaw))
     {
       callEmergencyStop(odom_pos_);
       mapless_yaw_scan_started_ = ros::Time::now();
@@ -907,6 +1036,7 @@ namespace diff_planner
     traj_utils::PolyTraj poly_msg;
     traj_utils::MINCOTraj minco_msg;
     polyTraj2ROSMsg(poly_msg, minco_msg);
+    diag::log("T18",poly_msg.traj_id);
     const double look_yaw = planner_manager_->maplessActiveLookYaw();
     if (std::isfinite(look_yaw))
     {
@@ -999,7 +1129,7 @@ namespace diff_planner
     return false;
   }
 
-  bool DiffReplanFSM::planFromLocalTraj(const int trial_times, bool observation_continuation)
+  bool DiffReplanFSM::planFromLocalTraj(const int trial_times, bool observation_continuation, double extra_switch_lead_s)
   {
 
     if (!beginMaplessPlanAttempt())
@@ -1020,7 +1150,7 @@ namespace diff_planner
       double predicted_switch_offset = 0.0;
       if (!maplessPredictedSwitchOffset(
               now, info->start_time, info->duration,
-              mapless_plan_latency_estimate_s_, 0.03, predicted_switch_offset))
+              mapless_plan_latency_estimate_s_ + extra_switch_lead_s, 0.03, predicted_switch_offset))
       {
         ROS_WARN_THROTTLE(1.0, "Mapless replan rejected: active trajectory has insufficient remaining time for the estimated planning delay");
         return false;
@@ -1087,7 +1217,10 @@ namespace diff_planner
 
     const double planned_switch_time = planner_manager_->isMaplessMode()
                                           ? info->start_time + t_cur : 0.0;
-    bool success = callReboundReplan(false, false, planned_switch_time, observation_continuation);
+    const char *gate_trial = std::getenv("DF_EARLY_SIDE_GATE");
+    const bool early_side_gate = extra_switch_lead_s > 0.0 &&
+        gate_trial && std::strcmp(gate_trial, "1") == 0;
+    bool success = callReboundReplan(false, false, planned_switch_time, observation_continuation, early_side_gate);
 
     if (planner_manager_->isMaplessMode())
       return success;

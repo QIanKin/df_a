@@ -1,0 +1,6 @@
+<launch>
+  <arg name="bag"/>
+  <arg name="config"/>
+  <node pkg="rviz" type="rviz" name="guide8_view" args="-d &quot;$(arg config)&quot;" required="true"/>
+  <node pkg="rosbag" type="play" name="guide8_player" args="--loop --delay=1 &quot;$(arg bag)&quot; --topics /guide8_replay/cloud /guide8_shadow/markers"/>
+</launch>

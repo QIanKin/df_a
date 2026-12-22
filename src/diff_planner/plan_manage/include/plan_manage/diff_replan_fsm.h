@@ -78,6 +78,8 @@ namespace diff_planner
     // Estimate the synchronous planning delay so a mapless replan can start
     // from the active polynomial's predicted PVA near commit time. The
     // manager still rechecks continuity against the actual commit timestamp.
+    int mapless_prefix_checked_id_{-1};
+    double mapless_prefix_keep_until_{0.0};
     double mapless_plan_latency_estimate_s_{0.25};
     bool mapless_early_handoff_{false};
     double mapless_handoff_observation_lead_s_{0.15};
@@ -137,9 +139,10 @@ namespace diff_planner
 
     /* local planning */
     bool callReboundReplan(bool flag_use_poly_init, bool flag_randomPolyTraj,
-                          double planned_switch_time = 0.0, bool observation_continuation = false);
+                          double planned_switch_time = 0.0, bool observation_continuation = false,
+                          bool early_side_gate = false);
     bool planFromGlobalTraj(const int trial_times = 1);
-    bool planFromLocalTraj(const int trial_times = 1, bool observation_continuation = false);
+    bool planFromLocalTraj(const int trial_times = 1, bool observation_continuation = false, double extra_switch_lead_s = 0.0);
     bool beginMaplessPlanAttempt();
     bool updateMaplessYawScan();
     void publishLocalTrajectory();

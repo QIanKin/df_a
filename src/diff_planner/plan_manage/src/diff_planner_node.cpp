@@ -54,3 +54,8 @@ int main(int argc, char **argv)
 
   return 0;
 }
+
+// ROS NodeHandle::param takes its default by reference (C++14 ODR use).
+#include <plan_manage/panoramic_ray_grid.hpp>
+constexpr double diff_planner::PanoramicRayGrid::nominal_horizontal_deg;
+constexpr double diff_planner::PanoramicRayGrid::nominal_vertical_deg;

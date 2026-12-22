@@ -1,0 +1,17 @@
+<launch>
+  <!-- Input-only. This launch file does not start a planner, PX4 or a trajectory server. -->
+  <arg name="model"/>
+  <arg name="policy" default="direct"/>
+  <arg name="cloud" default="/laserMapping/cloud_registered"/>
+  <arg name="odom" default="/laserMapping/odometry"/>
+  <arg name="world" default="camera_init"/>
+  <arg name="body" default="body"/>
+  <node pkg="diff_planner" type="guide8_shadow" name="guide8_shadow" output="screen" required="true">
+    <param name="model" value="$(arg model)"/>
+    <param name="policy" value="$(arg policy)"/>
+    <param name="world" value="$(arg world)"/>
+    <param name="body" value="$(arg body)"/>
+    <remap from="~cloud" to="$(arg cloud)"/>
+    <remap from="~odom" to="$(arg odom)"/>
+  </node>
+</launch>

@@ -20,3 +20,11 @@ logs/
 # Python 编译缓存 (如有涉及)
 __pycache__/
 *.pyc
+
+# 本机实验数据与训练中间文件
+/training_output/
+*.bag
+*.bag.*
+*.pt
+*.pth
+.ros/

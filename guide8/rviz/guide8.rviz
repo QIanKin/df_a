@@ -1,0 +1,27 @@
+Visualization Manager:
+  Global Options:
+    Fixed Frame: camera_init
+    Background Color: 15; 24; 38
+  Displays:
+    - Class: rviz/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 1
+    - Class: rviz/PointCloud2
+      Name: Registered cloud
+      Enabled: true
+      Topic: /laserMapping/cloud_registered
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: FlatColor
+      Color: 155; 205; 234
+    - Class: rviz/MarkerArray
+      Name: Guide8
+      Enabled: true
+      Marker Topic: /guide8_shadow/markers
+  Views:
+    Current:
+      Class: rviz/Orbit
+      Distance: 10
+      Pitch: 1.0
+      Yaw: 3.14

@@ -1,3 +1,16 @@
+#include <optimizer/guide8_trace.hpp>
+// dc8566bb0aaefd7550b4b5342ac2fb99d416fca04c62339b7dae8858dfa05469
+
+#include <ros/ros.h>
+namespace {
+struct Timer130{
+ const char *tag;
+ ros::WallTime start;
+ explicit Timer130(const char *s):tag(s),start(ros::WallTime::now()){}
+ ~Timer130(){ROS_DEBUG("DF_BENCH stage=%s ms=%.6f",tag,(ros::WallTime::now()-start).toSec()*1000.);}
+};
+}
+#include <optimizer/guide8_track.hpp>
 // Adapted from src/diff_planner/traj_opt/src/poly_traj_optimizer.cpp.
 // See the repository LICENSE. Only the spatial parameterization is reduced.
 #include "optimizer/mocha3d_optimizer.h"
@@ -175,6 +188,9 @@ namespace diff_planner
       const Eigen::MatrixXd &initInnerPts, const Eigen::VectorXd &initT,
       double &final_cost, double time_weight_scale)
   {
+diag::Span opt132("T15","T16");
+Timer130 timer130("mocha");
+
     final_cost = std::numeric_limits<double>::infinity();
     const auto finite_nonnegative = [](double value) {
       return std::isfinite(value) && value >= 0.0;
@@ -1759,6 +1775,13 @@ namespace diff_planner
           costs(0) += omg * step * costp;
         }
 
+        if (p124::weight.size() && p124::weight(i_dp)>0.) {
+          Eigen::Vector3d grad;
+          const double tracking_cost=p124::tracking(i_dp,pos,grad);
+          jerkOpt_.get_gdC().block<6,3>(i*6,0) += omg*step*beta0*grad.transpose();
+          gdT(i) += omg*(tracking_cost/K+step*alpha*grad.dot(vel));
+          costs(0) += omg*step*tracking_cost;
+        }
         // Start penalizing altitude before the independent admission bound.
         if (mapless_mode_)
         {

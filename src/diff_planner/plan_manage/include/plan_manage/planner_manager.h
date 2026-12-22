@@ -45,6 +45,8 @@ namespace diff_planner
     double checked_through_sec{-1.0};
     bool outside_fov{false};
     Eigen::Vector3d ray_probe{Eigen::Vector3d::Zero()};
+    bool has_ray_hit{false};
+    Eigen::Vector3d ray_hit{Eigen::Vector3d::Zero()};
     bool braking_probe{false};
     bool incomplete_observation{false};
   };
@@ -107,7 +109,8 @@ namespace diff_planner
         const Eigen::Vector3d &end_vel, const bool flag_polyInit,
         const bool flag_randomPolyTraj, const bool touch_goal,
         const double planned_switch_time = 0.0, double *observation_yaw = nullptr,
-        bool observation_continuation = false, bool observation_look_supported = false);
+        bool observation_continuation = false, bool observation_look_supported = false,
+        bool early_side_gate = false);
     bool planGlobalTrajWaypoints(
         const Eigen::Vector3d &start_pos, const Eigen::Vector3d &start_vel,
         const Eigen::Vector3d &start_acc, const std::vector<Eigen::Vector3d> &waypoints,
@@ -136,6 +139,16 @@ namespace diff_planner
     {
       return mapless_ring_approach_active_ || mapless_viewpoint_active_ || mapless_route_prefix_active_;
     }
+    bool maplessUnfinishedBypass(const Eigen::Vector3d &position, double now, int trajectory_id) const
+    {
+      const double age = now - mapless_route_intent_stamp_;
+      return trajectory_id > 0 && trajectory_id == mapless_verified_bypass_id_ &&
+          mapless_route_intent_active_ && age >= 0.0 && age <= 8.0 &&
+          (mapless_route_intent_has_exit_
+              ? (position - mapless_route_intent_exit_).dot(mapless_route_intent_tangent_) < -0.15
+              : (position - mapless_route_intent_obstacle_).dot(mapless_route_intent_tangent_) <=
+                  0.5 * mapless_body_x_ + mapless_clearance_ + 0.20);
+    }
     bool maplessCorridorActive() const { return mapless_route_intent_has_exit_; }
     bool maplessLearnedPrefixActive() const { return mapless_route_prefix_active_; }
     bool maplessAdaptiveBrakingEnabled() const { return mapless_adaptive_braking_; }
@@ -149,6 +162,8 @@ namespace diff_planner
     // Timestamp of the newest accepted point-cloud observation. Used by the
     // mapless FSM to avoid solving repeatedly against an unchanged scan.
     double latestMaplessCloudStamp() const;
+    bool beginFiveFrameStartupReview(int trajectory_id, double now);
+    void finishFiveFrameStartupReview() { five_frame_review_active_ = false; }
     bool maplessTurnClearOfObservedReturns(const Eigen::Vector3d &center) const;
     bool verifyMaplessTrajectory(const poly_traj::Trajectory &trajectory,
                                  double start_time, double from_t = 0.0,
@@ -164,7 +179,8 @@ namespace diff_planner
                                  double braking_preview_s = 0.0,
                                  double look_yaw = std::numeric_limits<double>::quiet_NaN(),
                                  MaplessBrakingPreview *braking_preview = nullptr,
-                                 bool preparing_candidate = false) const;
+                                 bool preparing_candidate = false,
+                                 double shared_observation_time = -1.0) const;
     inline double getSwarmClearance(void) { return ploy_traj_opt_->get_swarm_clearance_(); }
     inline int getCpsNumPrePiece(void) { return ploy_traj_opt_->get_cps_num_prePiece_(); }
     // inline PtsChk_t getPtsCheck(void) { return ploy_traj_opt_->get_pts_check_(); }
@@ -177,7 +193,7 @@ namespace diff_planner
     friend struct MaplessReplanReplay;
     PlanningVisualization::Ptr visualization_;
 
-    enum class NeuralConstraintStatus { INFERENCE_ERROR, NO_PROPOSAL, CLEAR, CONSTRAINTS };
+    enum class NeuralConstraintStatus { INFERENCE_ERROR, NO_PROPOSAL, CLEAR, CONSTRAINTS, GUIDE_ONLY };
     struct ObservedCloudFrame
     {
       double stamp{0.0};
@@ -211,6 +227,15 @@ namespace diff_planner
       std::array<double, 3> linear_velocity_world{};
       bool has_linear_velocity{false};
     };
+    struct OpeningVerificationSnapshot
+    {
+      double now;
+      std::deque<std::shared_ptr<const ObservedRayFrame>> rays;
+      std::deque<ObservedPoseFrame> odometry;
+      double command_stamp, command_yaw, command_rate;
+      bool have_odometry;
+    };
+    static thread_local const OpeningVerificationSnapshot *opening_verification_snapshot_;
     std::deque<ObservedCloudFrame> neural_cloud_history_;
     std::deque<std::shared_ptr<const ObservedRayFrame>> mapless_ray_history_;
     std::deque<ObservedPoseFrame> mapless_odom_history_;
@@ -237,6 +262,12 @@ namespace diff_planner
     // Hysteresis for a verified side choice around the currently obstructing
     // surface. It is committed only after the trajectory manager accepts the
     // candidate, and is cleared after passing the obstacle or aging out.
+    int mapless_verified_bypass_id_{-1};
+    std::vector<Eigen::Vector3d> cached_world_guide_;
+    Eigen::Vector3d cached_guide_origin_;
+    Eigen::Vector3d cached_guide_target_;
+    double cached_guide_stamp_{0.0};
+    bool cached_guide_touch_goal_{false};
     bool mapless_route_intent_active_{false};
     bool mapless_route_intent_has_exit_{false};
     bool mapless_cleared_corridor_{false};
@@ -341,8 +372,10 @@ namespace diff_planner
                                                   const Eigen::Vector3d &origin,
                                                   ConstraintPoints &constraints,
                                                   std::vector<ConstraintPoints> &alternate_constraints,
+                                                  std::vector<Eigen::Vector3d> &world_guide,
                                                   double plan_stamp_sec, bool touch_goal,
-                                                  double inference_deadline_sec);
+                                                  double inference_deadline_sec, bool cache_enabled,
+                                                  bool &guide_reused);
 
     TrajectoryOptimizer::Ptr ploy_traj_opt_;
 
@@ -358,6 +391,11 @@ namespace diff_planner
     double teacher_obstacle_clearance_soft_{-1.0};
 
     int continous_failures_count_{0};
+    bool startup_trajectory_published_{false};
+    double five_frame_review_deadline_{0.0};
+    int five_frame_review_id_{-1};
+    bool five_frame_review_active_{false};
+    std::size_t last_successful_cloud_frames_{0};
 
   public:
     typedef unique_ptr<DiffPlannerManager> Ptr;
