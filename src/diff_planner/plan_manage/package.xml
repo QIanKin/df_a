@@ -53,6 +53,7 @@
   <depend>message_filters</depend>
   <depend>visualization_msgs</depend>
   <depend>rosbag</depend>
+  <depend>topic_tools</depend>
   <build_depend>std_msgs</build_depend>
   <build_depend>plan_env</build_depend>
   <build_depend>traj_opt</build_depend>

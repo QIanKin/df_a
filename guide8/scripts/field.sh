@@ -15,6 +15,7 @@ exec > >(tee "$out/check.log") 2>&1
 echo "Architecture $(uname -m) ROS $ROS_DISTRO"
 if ! timeout 10 rostopic list -v > "$out/topics.txt";then echo 'ROS master unavailable. Check the vendor ROS terminal.';exit 1;fi
 awk '/^Published topics:/{p=1;next}/^Subscribed topics:/{p=0}p&&/PointCloud2|CustomMsg|Odometry|sensor_msgs\/Imu|TFMessage/{print}' "$out/topics.txt"
+raw=${GUIDE8_RAW:-/livox/lidar}
 cloud=${GUIDE8_CLOUD:-/laserMapping/cloud_registered}
 odom=${GUIDE8_ODOM:-/laserMapping/odometry}
 for cmd in rosbag rosparam;do command -v "$cmd";done
@@ -29,10 +30,14 @@ if [[ ${1:-check} == check ]];then
     [[ $(timeout 5 rostopic type "$t") == "$expected" ]] || exit 1
     timeout 8 rostopic echo -n 1 "$t/header"
   done
+  case "$(timeout 5 rostopic type "$raw" 2>/dev/null || true)" in
+    livox_ros_driver2/CustomMsg|livox_ros_driver/CustomMsg) echo "$raw CustomMsg detected";;
+    *) echo "No Livox CustomMsg on $raw. Coverage UNKNOWN."; [[ -z ${GUIDE8_CAL:-} ]] || exit 1;;
+  esac
   echo CHECK_DONE; exit 0
 fi
 shift
-if (( $# == 0 ));then set -- /livox/lidar /livox/imu /mavros/imu/data "$cloud" "$odom" /tf /tf_static;fi
+if (( $# == 0 ));then set -- "$raw" /livox/imu /mavros/imu/data "$cloud" "$odom" /tf /tf_static;fi
 topics=()
 for t in "$@";do
  [[ "$t" =~ ^/[a-zA-Z0-9_/]+$ ]] || exit 2

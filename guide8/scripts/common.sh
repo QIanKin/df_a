@@ -14,3 +14,13 @@ cloud=${GUIDE8_CLOUD:-/laserMapping/cloud_registered}
 odom=${GUIDE8_ODOM:-/laserMapping/odometry}
 world=${GUIDE8_WORLD:-camera_init}
 body=${GUIDE8_BODY:-body}
+raw=${GUIDE8_RAW:-/livox/lidar}
+cal=
+raw_args=()
+if [[ -n ${GUIDE8_CAL:-} ]]; then
+  cal=$(realpath -e "$GUIDE8_CAL")
+  [[ -s $cal && $raw != "$cloud" && $raw != "$odom" ]] || exit 2
+  raw_args=("$raw" "$cal")
+else
+  echo 'Registered-only diagnostic. Ray coverage UNKNOWN.'
+fi

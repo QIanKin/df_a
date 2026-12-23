@@ -14,6 +14,7 @@ find_package(catkin REQUIRED COMPONENTS
   message_filters
   visualization_msgs
   rosbag
+  topic_tools
   std_msgs
   geometry_msgs
   nav_msgs

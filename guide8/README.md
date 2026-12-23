@@ -4,7 +4,7 @@
 
 ## 在目标机编译
 
-使用 ROS 1 Noetic 的 Bash 终端，在本分支仓库根目录运行。需已安装 catkin、Eigen3、PCL、cv_bridge、pcl_conversions、message_filters、rosbag、visualization_msgs 等原工程依赖和 Python 3。准备与目标 CPU 架构匹配的 ONNX Runtime C++ SDK（测试版本 1.20.1）。下面假设 SDK 解压到 ~/onnxruntime，含 include 和 lib，Orin 需 Linux ARM64 库。无需复制 PC 的编译目录、历史训练包、教师数据、日志或 Python 训练环境。
+使用 ROS 1 Noetic 的 Bash 终端，在本分支仓库根目录运行。需已安装 catkin、Eigen3、PCL、cv_bridge、pcl_conversions、message_filters、rosbag、topic_tools、visualization_msgs 等原工程依赖和 Python 3。准备与目标 CPU 架构匹配的 ONNX Runtime C++ SDK（测试版本 1.20.1）。下面假设 SDK 解压到 ~/onnxruntime，含 include 和 lib，Orin 需 Linux ARM64 库。无需复制 PC 的编译目录、历史训练包、教师数据、日志或 Python 训练环境。
 
 ```bash
 export ONNXRUNTIME_ROOT="$HOME/onnxruntime"
@@ -36,7 +36,7 @@ bash guide8/scripts/shadow.sh memory
 
 ## 接入控制前仍缺的验证
 
-配准点云只有命中点，无法直接提供规划器检查所需的逐射线观测状态。未观测区域必须保留未知状态。需另行验证 Mid-360 原始回波、外参、时延、真实状态和目标、机身尺寸与安全检查，再做完整闭环回放。此版本没有把只读输入直接接到控制输出。尚未在 Orin 上验证。
+配准点云只有命中点，无法直接提供规划器检查所需的逐射线观测状态。未观测区域必须保留未知状态。本分支支持下方 P1.78 原始回波旁路诊断。仍须用真实数据验证 Mid-360 原始回波、外参、时延、真实状态和目标、机身尺寸与安全检查，再做完整闭环回放。此版本没有把只读输入直接接到控制输出。尚未在 Orin 上验证。
 
 ## 现场先检查和录包
 
@@ -62,7 +62,7 @@ bash guide8/scripts/replay.sh direct "$bag"
 
 直接读文件，无需 ROS master。每次写入新的 ~/guide8-replay-XXXXXXXX，包括 inputs.txt、replay.log、summary.json、世界坐标 points.csv 和 view.bag。pairs 为同步对数，unmatched 为未配对消息数，resets 为输入异常等引发的重置次数。若 predictions 为零，先检查话题、时间戳、坐标系和连续帧数。
 
-有图形桌面和 RViz 时，复制回放程序末尾打印的 view.sh 命令。它使用单独的本地 ROS master 循环播放派生包，仅播放 /guide8_replay/cloud 和 /guide8_shadow/markers。关闭窗口退出。实时观察时，在 shadow.sh 运行期间另开同一 ROS 环境的终端运行 bash guide8/scripts/view.sh。蓝色箭头表示机体姿态，粉色球表示虚拟目标，八个金色点和橙线表示网络引导，不代表 MOCHA 轨迹或安全通道。
+有图形桌面和 RViz 时，复制回放程序末尾打印的 view.sh 命令。它使用单独的本地 ROS master 循环播放派生包，仅播放 /guide8_replay/cloud 和 /guide8_shadow/markers。关闭窗口退出。实时观察时，在 shadow.sh 运行期间另开同一 ROS 环境的终端运行 bash guide8/scripts/view.sh。蓝色箭头表示机体姿态，粉色球表示虚拟目标，八个彩色点和橙线表示网络引导，不代表 MOCHA 轨迹或安全通道。
 
 ## Accepted Memory 的边界
 
@@ -73,3 +73,59 @@ bash guide8/scripts/shadow.sh accepted
 ```
 
 只读模式和普通传感器录包没有规划器采用事件，Accepted 始终不写入，显示 no commits。它们只检查数据和网络链路，不可据此比较闭环通行率。自检另用模拟采用事件检查写入、拒绝和过期逻辑。
+
+## P1.78　Mid-360 原始回波与 FAST-LIO 只读诊断
+
+地面、不解锁。原始回波仅供观测分析和额外障碍检查。网络仍接收世界系配准点云，保留原模型及虚拟目标。未接入控制，不对轨迹放行。使用 ROS 1、Python 3、rosbag、PyYAML 和匹配平台的 ONNX Runtime。
+
+### 一、确认话题再录制
+
+默认话题对应仓库 Faster-LIO。如果本机的 FAST-LIO 实际发布 /cloud_registered 和 /Odometry，可在同一终端设置以下两行。以 rostopic list -v 为准。
+
+```bash
+export GUIDE8_CLOUD=/cloud_registered
+export GUIDE8_ODOM=/Odometry
+```
+
+原始话题默认 /livox/lidar，可设 GUIDE8_RAW。世界系和里程计子系分别由 GUIDE8_WORLD、GUIDE8_BODY 指定，默认 camera_init、body。要求时间同步，世界系配准点云与里程计同时间戳，里程计表示 IMU 的世界位姿。不能直接用机体系点云，也不能假设其他机身参考点与 IMU 重合。只接收 ROS 1 Livox CustomMsg 原始时间格式，发布普通 PointCloud2 时可继续使用配准模式。
+
+```bash
+unset GUIDE8_CAL
+bash guide8/scripts/field.sh check && bash guide8/scripts/field.sh record
+```
+
+检查 info.txt 中三路消息均非空。保留现场实际生效的 FAST-LIO YAML、时间同步设置和外参标定记录。仅凭话题名或样例 YAML 无法验证安装位置。
+
+### 二、编译后在本机做合成测试
+
+```bash
+export ONNXRUNTIME_ROOT="$HOME/onnxruntime"
+bash guide8/scripts/build.sh && bash guide8/scripts/check.sh
+source build/guide8/devel/setup.bash
+export LD_LIBRARY_PATH="$ONNXRUNTIME_ROOT/lib:${LD_LIBRARY_PATH:-}"
+python3 -B guide8/tests/mid360.py "$PWD/build/guide8"
+```
+
+看到 MID360_GEOMETRY_OK、GUIDE8_OFFLINE_OK、MID360_BAG_OK。测试生成临时合成包，不需要雷达或 ROS master。
+
+### 三、从已核实的配置导出外参并回放
+
+在仓库根目录执行，按提示粘贴实际文件路径。calibrate.py 只转换配置，不做标定。要求 YAML 中 mapping.extrinsic_est_en 为 false，extrinsic_R 和 extrinsic_T 表示雷达到里程计子系的固定变换。若使用在线外参估计、额外机体变换、不同设备时钟或未标定安装，请保持配准模式。不要为通过检查修改现场配置。
+
+```bash
+read -r -p 'sample.bag 绝对路径 ' bag
+read -r -p '机上实际使用的 FAST-LIO YAML 绝对路径 ' lio
+python3 guide8/scripts/calibrate.py "$bag" "$lio" && {
+  export GUIDE8_CAL="$(dirname "$(realpath "$bag")")/body_from_lidar.txt"
+  bash guide8/scripts/replay.sh direct "$bag"
+}
+```
+
+脚本从录包读取唯一的雷达 ID 和坐标系，拒绝覆盖已有文件。文件顺序为 world body lidar id tx ty tz R00 … R22，米制、行优先。复用时在同一终端保留 GUIDE8_CAL，设备、坐标系、标定或 ID 更改后须重新核对。回放失败先看输出目录 replay.log、summary.json 和 mid360.csv。
+
+- raw_packets 是读到的原始包数，invalid_packets 是格式或时序异常包数。frames_with_rays 只统计预测时有可用射线的帧。启用原始模式后无有效射线或有无效包，回放返回非零。
+- mid360.csv 中 guide_states 从左到右对应八个预测点。红色 B 为机身范围内有命中，黄色 U 为未知或遮挡，蓝色 S 为中心与八角探针均有观测支持。浅蓝短线为抽样显示的命中射线，检查使用全部通过过滤的回波。没有绿色放行信号。
+- 原始输入使用 timebase + offset_time 纳秒时刻。只在相邻配对里程计间插值位置和四元数，分别变换发射点和终点。配准点云不再变换。帧间隔和新鲜度上限 0.2 秒，回波窗口至多四包，范围 0.1–5 米，四线，保守接收 tag 0 或 16。无回波不会生成自由空间。命中范围、时间、角域证据不足时保持未知。
+- 使用 P1.76 的 0.644 × 0.644 × 0.160 m 仿真包络和 0.02 m 净距，在每个引导点沿用当前姿态。角域沿用仿真角格近似。现场安装、机身包络、时间偏差、非均匀扫描和运动误差尚未实测。离散探针无法验证整个体积、姿态变化、制动距离或 MOCHA 轨迹。即使全部 S 也不能据此飞行。
+
+确认回放和外参后，在同一 ROS 环境执行 bash guide8/scripts/shadow.sh direct。另开终端运行 bash guide8/scripts/view.sh，可按 Ctrl+C 停止。取消原始模式用 unset GUIDE8_CAL。未提供标定时仅允许配准点云提示障碍，其余点保持未知。

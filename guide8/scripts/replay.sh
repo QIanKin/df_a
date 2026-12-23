@@ -9,6 +9,7 @@ echo "Output $out"
 cd "$out"
 exec > >(tee replay.log) 2>&1
 printf '%s\n' "$bag" "$graph" "$cloud" "$odom" "$world" "$body" > inputs.txt
-"$ws/devel/lib/diff_planner/guide8_shadow" --replay "$graph" "$policy" "$bag" "$cloud" "$odom" "$world" "$body"
+if [[ -n $cal ]];then cp "$cal" body_from_lidar.txt; echo "$raw" >> inputs.txt;fi
+"$ws/devel/lib/diff_planner/guide8_shadow" --replay "$graph" "$policy" "$bag" "$cloud" "$odom" "$world" "$body" "${raw_args[@]}"
 cat summary.json
 echo "bash \"$root/guide8/scripts/view.sh\" \"$out/view.bag\""
