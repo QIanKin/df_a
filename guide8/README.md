@@ -1,6 +1,6 @@
 # Guide8 机载部署与只读自检
 
-当前只开放传感器和推理自检。规划器和轨迹服务器可单独编译，保留 MOCHA 和长方体独立安全检查。自检不会启动它们，也不连接飞控。请勿用旧实飞 launch 代替自检。
+实机只开放传感器和推理自检。仿真快照可在独立离线入口验证规划。规划器和轨迹服务器可单独编译，保留 MOCHA 和长方体独立安全检查。自检不会启动它们，也不连接飞控。请勿用旧实飞 launch 代替自检。
 
 ## 在目标机编译
 
@@ -129,3 +129,23 @@ python3 guide8/scripts/calibrate.py "$bag" "$lio" && {
 - 使用 P1.76 的 0.644 × 0.644 × 0.160 m 仿真包络和 0.02 m 净距，在每个引导点沿用当前姿态。角域沿用仿真角格近似。现场安装、机身包络、时间偏差、非均匀扫描和运动误差尚未实测。离散探针无法验证整个体积、姿态变化、制动距离或 MOCHA 轨迹。即使全部 S 也不能据此飞行。
 
 确认回放和外参后，在同一 ROS 环境执行 bash guide8/scripts/shadow.sh direct。另开终端运行 bash guide8/scripts/view.sh，可按 Ctrl+C 停止。取消原始模式用 unset GUIDE8_CAL。未提供标定时仅允许配准点云提示障碍，其余点保持未知。
+
+## P1.79 仿真快照离线复核
+
+在上面编译完成的环境中准备五帧仿真快照。开一个独立终端，在仓库根目录执行以下命令。脚本使用本机临时 ROS master，退出后清理，不启动 FSM、轨迹服务器或飞控。实机 shadow 和 bag 回放仍只做传感器与引导点诊断。
+
+```bash
+export ONNXRUNTIME_ROOT="$HOME/onnxruntime"
+bash guide8/scripts/offline.sh direct "$HOME/下载/Guide8-P179/sim.bin" "$HOME/guide8-checks"
+```
+
+输入为小端、无填充的 5 帧二进制数据。每帧先写 11 个 float64（秒、世界位置 xyz、姿态 xyzw、世界速度 xyz），再写 112×728 行优先的 float32 四元组（世界端点 xyz 和状态）。1 为首个回波，0 仅限仿真明确无返回，2 为未知。不能把实机没有回波的方向填成 0。仿真数据不随仓库分发。
+
+配置来自 P1.76。以最新位置沿世界 X 正方向 4 m 为局部目标，起始加速度设零，初始偏航取里程计，检查第一条网络引导的 MOCHA 候选。未进入恢复重试和执行阶段。可把 direct 换成 memory 或 accepted，单快照不验证跨请求记忆效果。
+
+每次生成独立目录，查看 summary.json、checks.tsv、trajectory.csv 和 run.log。轨迹 CSV 包括被拒绝的候选，禁止用于控制。未得到引导或求解失败时脚本报错，查看 run.log。
+
+- returns_only 对整条轨迹复核，只信任有效回波。缺少制动观测且无可验证曲线制动时拒绝。
+- sim_rolling 和 sim_explicit_misses 只用于仿真对照，额外信任明确扫描到量程的空射线。前者检查近期观测与制动，已知障碍检查到终点。后者要求整段均有观测和制动支持。
+- probes 是实际制动探测次数。max_reach_m 是最大所需前向距离，含机身投影、反应距离和制动距离，不是障碍净距。reject_time_s 为轨迹内拒绝时刻，通过时为 -1。
+- stale 和 injected_body_hit 必须分别因过期和机身内障碍被拒绝。脚本成功仅表示复核流程完成，flight_authorized 始终为 false。

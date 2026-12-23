@@ -7,7 +7,7 @@ set -u
 export LD_LIBRARY_PATH="${ONNXRUNTIME_ROOT:?set ONNXRUNTIME_ROOT}/lib:${LD_LIBRARY_PATH:-}"
 (cd "$root/guide8/models" && sha256sum -c SHA256SUMS)
 bin="$ws/devel/lib/diff_planner"
-for name in diff_planner_node traj_server guide8_shadow; do
+for name in diff_planner_node traj_server guide8_shadow guide8_offline; do
   [[ -x $bin/$name ]]
   deps=$(ldd -r "$bin/$name" 2>&1)
   if grep -E 'not found|undefined symbol' <<<"$deps"; then exit 1; fi

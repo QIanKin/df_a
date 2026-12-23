@@ -191,6 +191,13 @@ namespace diff_planner
 
   private:
     friend struct MaplessReplanReplay;
+    struct OfflineAudit {
+      bool guided = false, solved = false;
+      poly_traj::Trajectory candidate;
+      int probes = 0;
+      double max_reach = 0;
+    };
+    OfflineAudit *offline_ = nullptr;
     PlanningVisualization::Ptr visualization_;
 
     enum class NeuralConstraintStatus { INFERENCE_ERROR, NO_PROPOSAL, CLEAR, CONSTRAINTS, GUIDE_ONLY };

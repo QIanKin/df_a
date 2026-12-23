@@ -47,10 +47,13 @@ include_directories(
 )
 
 
+add_library(guide8_manager OBJECT src/planner_manager.cpp)
+target_include_directories(guide8_manager PRIVATE src/guide8)
+add_dependencies(guide8_manager ${catkin_EXPORTED_TARGETS})
 add_executable(diff_planner_node
   src/diff_planner_node.cpp 
   src/diff_replan_fsm.cpp
-  src/planner_manager.cpp
+  $<TARGET_OBJECTS:guide8_manager>
   )
 target_link_libraries(diff_planner_node 
   ${catkin_LIBRARIES}
@@ -80,3 +83,7 @@ target_include_directories(traj_server PRIVATE src/guide8)
 add_executable(guide8_shadow src/guide8/shadow.cpp)
 target_link_libraries(guide8_shadow guide8_runtime ${catkin_LIBRARIES})
 add_dependencies(guide8_shadow ${catkin_EXPORTED_TARGETS})
+
+add_executable(guide8_offline src/guide8/offline.cpp $<TARGET_OBJECTS:guide8_manager>)
+target_link_libraries(guide8_offline guide8_runtime ${catkin_LIBRARIES})
+add_dependencies(guide8_offline ${catkin_EXPORTED_TARGETS})

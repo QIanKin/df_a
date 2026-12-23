@@ -2139,6 +2139,10 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
                 probe_speed * probe_speed / (2.0 * braking_acceleration);
           };
           const double braking_reach = reach_at_speed(speed);
+          if (offline_ && check_braking) {
+            ++offline_->probes;
+            offline_->max_reach = std::max(offline_->max_reach, braking_reach);
+          }
           // A slow observation approach can lose coverage as it turns.
           // Preview from the mandatory check's speed threshold when flying.
           if (preview_braking && (active_trajectory || speed >= 0.45))
@@ -2194,7 +2198,7 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
                                 ray_check_name(movement));
             // Simulation-only ablation: keep actual hits and leading-face checks.
             const bool missing_braking_observation =
-                (!strict_resume_exit && (movement == RayCheck::OUT_OF_FOV || movement == RayCheck::UNKNOWN));
+                (!offline_ && !strict_resume_exit && (movement == RayCheck::OUT_OF_FOV || movement == RayCheck::UNKNOWN));
             if (missing_braking_observation && !curve_braking)
                 ROS_WARN_THROTTLE(0.5, "DF_BRAKE_ABLATION ignored unsupported braking endpoint: %s",
                                   ray_check_name(movement));
@@ -2248,7 +2252,7 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
                                  "leading_face", result, t, ray_diagnostics, speed, 0.0, query_world);
           }
         }
-        if (strict_resume_exit && check_face_rays && fov_edge_probes > 0)
+        if ((offline_ || strict_resume_exit) && check_face_rays && fov_edge_probes > 0)
           return reject("resume exit has leading-face probes outside the field of view");
         if (short_stopping_segment && check_face_rays && !coverage_failure.reason &&
             fov_edge_probes == body_probes.size())
@@ -2579,25 +2583,27 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
         mapless_panoramic_height_ = (height + mapless_ray_pixel_stride_ - 1) / mapless_ray_pixel_stride_;
       }
       grid_map_.reset();
-      ros::NodeHandle sensor_nh(nh);
-      sensor_nh.setCallbackQueue(&mapless_sensor_queue_);
-      std::string command_topic="/drone_"+std::to_string(pp_.drone_id)+"_planning/pos_cmd";
-      nh.param<std::string>("mapless/command_topic",command_topic,command_topic);
-      ros::param::param("/drone_"+std::to_string(pp_.drone_id)+"_traj_server/traj_server/time_forward",
-                        mapless_yaw_lookahead_s_,1.0);
-      ros::param::param("/drone_"+std::to_string(pp_.drone_id)+"_traj_server/traj_server/motion_aligned_yaw",
-                        mapless_motion_aligned_yaw_, false);
-      if (!std::isfinite(mapless_yaw_lookahead_s_) || mapless_yaw_lookahead_s_ < 0.0)
-        throw std::invalid_argument("invalid execution yaw lookahead");
-      mapless_command_sub_=sensor_nh.subscribe<quadrotor_msgs::PositionCommand>(command_topic,1,
-          &DiffPlannerManager::maplessCommandCallback,this,ros::TransportHints().tcpNoDelay());
-      neural_cloud_sub_ = sensor_nh.subscribe<const ros::MessageEvent<sensor_msgs::PointCloud2 const>&>("mapless/cloud",5,
-          boost::function<void(const ros::MessageEvent<sensor_msgs::PointCloud2 const>&)>([this](const ros::MessageEvent<sensor_msgs::PointCloud2 const>& e){
-          auto m=e.getMessage();diag::log("T2",m->header.stamp.toNSec(),e.getReceiptTime().toNSec());neuralCloudCallback(m);}),ros::VoidConstPtr(),ros::TransportHints().tcpNoDelay());
-      neural_odom_sub_ = sensor_nh.subscribe<nav_msgs::Odometry>("mapless/odom", 1,
-          &DiffPlannerManager::neuralOdomCallback, this, ros::TransportHints().tcpNoDelay());
-      mapless_ray_sub_ = sensor_nh.subscribe<sensor_msgs::PointCloud2>("mapless/rays", 2,
-          &DiffPlannerManager::maplessRayCallback, this, ros::TransportHints().tcpNoDelay());
+      if (!offline_) {
+        ros::NodeHandle sensor_nh(nh);
+        sensor_nh.setCallbackQueue(&mapless_sensor_queue_);
+        std::string command_topic="/drone_"+std::to_string(pp_.drone_id)+"_planning/pos_cmd";
+        nh.param<std::string>("mapless/command_topic",command_topic,command_topic);
+        ros::param::param("/drone_"+std::to_string(pp_.drone_id)+"_traj_server/traj_server/time_forward",
+                          mapless_yaw_lookahead_s_,1.0);
+        ros::param::param("/drone_"+std::to_string(pp_.drone_id)+"_traj_server/traj_server/motion_aligned_yaw",
+                          mapless_motion_aligned_yaw_, false);
+        if (!std::isfinite(mapless_yaw_lookahead_s_) || mapless_yaw_lookahead_s_ < 0.0)
+          throw std::invalid_argument("invalid execution yaw lookahead");
+        mapless_command_sub_=sensor_nh.subscribe<quadrotor_msgs::PositionCommand>(command_topic,1,
+            &DiffPlannerManager::maplessCommandCallback,this,ros::TransportHints().tcpNoDelay());
+        neural_cloud_sub_ = sensor_nh.subscribe<const ros::MessageEvent<sensor_msgs::PointCloud2 const>&>("mapless/cloud",5,
+            boost::function<void(const ros::MessageEvent<sensor_msgs::PointCloud2 const>&)>([this](const ros::MessageEvent<sensor_msgs::PointCloud2 const>& e){
+            auto m=e.getMessage();diag::log("T2",m->header.stamp.toNSec(),e.getReceiptTime().toNSec());neuralCloudCallback(m);}),ros::VoidConstPtr(),ros::TransportHints().tcpNoDelay());
+        neural_odom_sub_ = sensor_nh.subscribe<nav_msgs::Odometry>("mapless/odom", 1,
+            &DiffPlannerManager::neuralOdomCallback, this, ros::TransportHints().tcpNoDelay());
+        mapless_ray_sub_ = sensor_nh.subscribe<sensor_msgs::PointCloud2>("mapless/rays", 2,
+            &DiffPlannerManager::maplessRayCallback, this, ros::TransportHints().tcpNoDelay());
+      }
       ROS_WARN_STREAM("MAPLESS MODE ENABLED: planner does not construct GridMap; A* and map rebound are disabled. "
                       << "Local Guide8 ONNX inference"
                       << "; acceptance inputs are hit/ray point clouds plus odometry; no-return rays are "
@@ -2634,6 +2640,7 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
     if (mapless_mode_)
     {
       (void)localDirect();
+      if (offline_) return;
       mapless_sensor_spinner_.reset(new ros::AsyncSpinner(1, &mapless_sensor_queue_));
       mapless_sensor_spinner_->start();
     }
@@ -4560,6 +4567,14 @@ Outer130 main130;
       double final_cost;
       const auto solve_start = ros::WallTime::now();
       flag_success = optimize_from_seed(seed, final_cost);
+      if (offline_) {
+        // Snapshot the first MOCHA result before retries or activation.
+        offline_->guided = p125_guided && world_guide.size() == 8;
+        offline_->solved = flag_success;
+        if (flag_success) offline_->candidate = ploy_traj_opt_->getMinJerkOpt().getTraj();
+        p124::weight.resize(0);
+        return false; // Never commit a replay candidate.
+      }
       if(p125_guided) {
         const int tracked=(p124::weight.array()>0).count();
         p124::weight.resize(0);
