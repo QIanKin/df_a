@@ -1,7 +1,9 @@
 #ifndef _PLANNER_MANAGER_H_
 #define _PLANNER_MANAGER_H_
+#include <optimizer/guide8_body.hpp>
 
 #include <stdlib.h>
+#include <functional>
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -191,9 +193,13 @@ namespace diff_planner
 
   private:
     friend struct MaplessReplanReplay;
+    friend struct FieldReplay;
     struct OfflineAudit {
       bool guided = false, solved = false;
       poly_traj::Trajectory candidate;
+      std::function<bool(const Eigen::Vector3d&)> field_support;
+      std::vector<Eigen::Vector3d> dense, guides, sampled;
+      double inference_ms=0, geometry_ms=0, solve_ms=0;
       int probes = 0;
       double max_reach = 0;
     };
@@ -341,7 +347,7 @@ namespace diff_planner
     double mapless_switch_velocity_tolerance_{0.35};
     double mapless_switch_acceleration_tolerance_{1.5};
     double mapless_switch_wait_s_{0.0};
-    double mapless_body_x_{0.644}, mapless_body_y_{0.644}, mapless_body_z_{0.160};
+    double mapless_body_x_{guide8_body::x}, mapless_body_y_{guide8_body::y}, mapless_body_z_{guide8_body::z};
     double mapless_body_probe_ahead_{0.50};
     double camera_cx_{321.04638671875}, camera_cy_{243.44969177246094};
     double camera_fx_{387.229248046875}, camera_fy_{387.229248046875};

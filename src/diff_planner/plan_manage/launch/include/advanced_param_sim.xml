@@ -177,9 +177,6 @@
         <param name="mapless/ground_z_m" value="-0.1" type="double"/>
         <!-- The repair target is separate from the configured hard clearance. -->
         <param name="mapless/collision_repair_buffer_m" value="0.12" type="double"/>
-        <param name="mapless/body_x_m" value="0.644" type="double"/>
-        <param name="mapless/body_y_m" value="0.644" type="double"/>
-        <param name="mapless/body_z_m" value="0.160" type="double"/>
         <param name="mapless/body_probe_ahead_m" value="0.50" type="double"/>
         <param name="mapless/position_mismatch_tolerance_m" value="0.25" type="double"/>
         <param name="mapless/velocity_mismatch_tolerance_mps" value="0.75" type="double"/>

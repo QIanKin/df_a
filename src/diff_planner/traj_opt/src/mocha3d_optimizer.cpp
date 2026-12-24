@@ -2151,9 +2151,9 @@ Timer130 timer130("mocha");
   {
     nh.param("mapless/ceiling_m", mapless_ceiling_m_, -1.0);
     double bx,by,bz;
-    nh.param("mapless/body_x_m",bx,0.644);
-    nh.param("mapless/body_y_m",by,0.644);
-    nh.param("mapless/body_z_m",bz,0.160);
+    nh.param("mapless/body_x_m",bx,guide8_body::x);
+    nh.param("mapless/body_y_m",by,guide8_body::y);
+    nh.param("mapless/body_z_m",bz,guide8_body::z);
     double ground_z, clearance;
     mapless_center_floor_ = -std::numeric_limits<double>::infinity();
     if (nh.hasParam("mapless/ground_z_m"))

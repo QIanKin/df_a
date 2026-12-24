@@ -1,4 +1,5 @@
 #pragma once
+#include <optimizer/guide8_body.hpp>
 
 // Reuse Diff-Planner's ConstraintPoints, MINCO, trajectory, map and solver types.
 // The original optimizer implementation is not called or modified.
@@ -80,7 +81,7 @@ namespace diff_planner
     double obs_clearance_, obs_clearance_soft_, swarm_clearance_; // safe distance
     double max_vel_, max_acc_, max_jer_, vel_tolerance_, acc_tolerance_;                          // dynamic limits
     bool params_initialized_{false};
-    double mapless_ceiling_m_{-1.0}, mapless_ceiling_body_radius_{0.462351};
+    double mapless_ceiling_m_{-1.0}, mapless_ceiling_body_radius_{guide8_body::radius()};
     double mapless_center_floor_{-std::numeric_limits<double>::infinity()};
     double mapless_route_ceiling_m_{std::numeric_limits<double>::infinity()};
 

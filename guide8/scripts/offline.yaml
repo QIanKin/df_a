@@ -12,9 +12,6 @@ manager/trajectory_optimizer: mocha
 manager/use_multitopology_trajs: False
 mapless/adaptive_braking: True
 mapless/body_probe_ahead_m: 0.5
-mapless/body_x_m: 0.644
-mapless/body_y_m: 0.644
-mapless/body_z_m: 0.16
 mapless/ceiling_m: -1.0
 mapless/clearance_m: 0.02
 mapless/collision_repair_buffer_m: 0.12

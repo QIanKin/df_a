@@ -62,7 +62,7 @@ Eigen::VectorXd weight;
 }
 namespace diff_planner {
 using V=Eigen::Vector3d;
-static int configure(ConstraintPoints& cp,const std::vector<V>& cloud,const std::vector<V>& guide,bool multi,bool track){
+static int configure(ConstraintPoints& cp,const std::vector<V>& cloud,const std::vector<V>& guide,bool multi,bool track,double half_xy,double half_z,double clearance){
   using namespace p124;
   int n=cp.points.cols(),added=0;
   refs=cp.points;
@@ -91,7 +91,7 @@ static int configure(ConstraintPoints& cp,const std::vector<V>& cloud,const std:
       V hit=*std::min_element(local.begin(),local.end(),[&](const V& a,const V& b){
         return (a-q).squaredNorm()<(b-q).squaredNorm();});
       // Use the frozen fitter on this patch, with an extended search radius.
-      auto plane=df_plane_extra::fromObservedPatch(q,refs.col(i),local,std::hypot(.322,.322),.08,.02);
+      auto plane=df_plane_extra::fromObservedPatch(q,refs.col(i),local,half_xy,half_z,clearance);
       bool distinct=plane.valid;
       if(distinct) for(auto& normal:cp.direction[i]) if(normal.dot(plane.normal)>.90) distinct=false;
       if(distinct){
@@ -1268,7 +1268,10 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
             observation_reference_time < observation.stamp ||
             observation_reference_time - observation.stamp > age_limit)
           continue;
-        if (observation.width < 2 || observation.height < 2 ||
+        if (offline_ && offline_->field_support) {
+          if (observation.hits_by_x.empty() || observation.has_no_return)
+            return reject("invalid field returns");
+        } else if (observation.width < 2 || observation.height < 2 ||
             observation.rays.size() != static_cast<std::size_t>(observation.width) * observation.height)
         {
           if (is_newest) return reject("newest organized ray cloud dimensions are invalid");
@@ -1627,6 +1630,9 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
     const auto check_ray_support = [&](const Eigen::Vector3d &query_world,
                                        RaySupportDiagnostics *diagnostics = nullptr,
                                        bool record_support = true, bool allow_older = false) {
+      // Offline Livox frames have measured per-return origins, not camera pixels.
+      if (offline_ && offline_->field_support)
+        return offline_->field_support(query_world) ? RayCheck::CLEAR : RayCheck::UNKNOWN;
       bool was_out_of_fov = false;
       bool had_in_fov_observation = false;
       for (const RaySnapshot &snapshot : ray_snapshots)
@@ -2196,13 +2202,8 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
             if (curve_braking)
               ROS_INFO_THROTTLE(0.5, "Mapless accepted observed curve braking after %s tangent probe",
                                 ray_check_name(movement));
-            // Simulation-only ablation: keep actual hits and leading-face checks.
-            const bool missing_braking_observation =
-                (!offline_ && !strict_resume_exit && (movement == RayCheck::OUT_OF_FOV || movement == RayCheck::UNKNOWN));
-            if (missing_braking_observation && !curve_braking)
-                ROS_WARN_THROTTLE(0.5, "DF_BRAKE_ABLATION ignored unsupported braking endpoint: %s",
-                                  ray_check_name(movement));
-            if (movement != RayCheck::CLEAR && !curve_braking && !missing_braking_observation)
+            // Unknown or out-of-view braking endpoints need an observed curve.
+            if (movement != RayCheck::CLEAR && !curve_braking)
               set_coverage_failure(movement == RayCheck::BLOCKED
                                        ? "a first-return ray blocks the trajectory movement and braking distance"
                                        : "point-cloud rays do not cover the trajectory movement and braking distance",
@@ -2506,9 +2507,9 @@ Timer130 timer130(depth130?"verify_nested":"verify_external");
     nh.param("mapless/filter_distant_planes",mapless_filter_distant_planes_,false);
     nh.param("mapless/prefer_learned_guidance", mapless_prefer_learned_guidance_, true);
     nh.param("mapless/geometry_detours", mapless_geometry_detours_, false);
-    nh.param("mapless/body_x_m", mapless_body_x_, 0.644);
-    nh.param("mapless/body_y_m", mapless_body_y_, 0.644);
-    nh.param("mapless/body_z_m", mapless_body_z_, 0.160);
+    nh.param("mapless/body_x_m", mapless_body_x_, guide8_body::x);
+    nh.param("mapless/body_y_m", mapless_body_y_, guide8_body::y);
+    nh.param("mapless/body_z_m", mapless_body_z_, guide8_body::z);
     const double ceiling_radius=0.5*std::sqrt(mapless_body_x_*mapless_body_x_+mapless_body_y_*mapless_body_y_+mapless_body_z_*mapless_body_z_);
     if (!std::isfinite(mapless_ceiling_m_) || (mapless_ceiling_m_!=-1.0 && mapless_ceiling_m_<=ceiling_radius))
       throw std::invalid_argument("invalid mapless whole-body ceiling");
@@ -4099,10 +4100,12 @@ Outer130 main130;
           : std::min(0.08, 0.5 * std::max(0.0, remaining));
       const auto network_start = ros::WallTime::now();
       below_route_gate = false;
+      const auto infer_begin = ros::WallTime::now();
       NeuralConstraintStatus inference_status = buildNeuralConstraints(
           initMJO.getTraj(), cstr_pts, start_pt, learned_constraints, alternate_learned_constraints, world_guide,
           plan_stamp_sec, touch_goal,
           mapless_candidate_deadline - recovery_reserve, cache_guides, guide_reused);
+      if (offline_) offline_->inference_ms=(ros::WallTime::now()-infer_begin).toSec()*1000;
       if (mapless_benchmark_timing_)
         ROS_DEBUG("DF_BENCH stage=%s ms=%.3f budget_ms=%.3f observation_move=%d",
                      (guide_reused ? "cached_guide_prepare" : "network_prepare_and_request"),
@@ -4265,7 +4268,14 @@ Outer130 main130;
       auto seed = initMJO.getTraj();
       bool p125_guided=false;
       int p125_added=0;
+      const auto geometry_begin = ros::WallTime::now();
+      if (offline_) {
+        offline_->guides = world_guide;
+        offline_->sampled = guide_audit_request_points;
+        if (!offline_->dense.empty()) guide_audit_request_points = offline_->dense;
+      }
 #include "live.inc"
+      if (offline_) offline_->geometry_ms=(ros::WallTime::now()-geometry_begin).toSec()*1000;
       ConstraintPoints entry_planes;
       const auto prepare_observed_entry = [&]() {
         const int pieces = seed.getPieceNum();
@@ -4568,6 +4578,7 @@ Outer130 main130;
       const auto solve_start = ros::WallTime::now();
       flag_success = optimize_from_seed(seed, final_cost);
       if (offline_) {
+        offline_->solve_ms=(ros::WallTime::now()-solve_start).toSec()*1000;
         // Snapshot the first MOCHA result before retries or activation.
         offline_->guided = p125_guided && world_guide.size() == 8;
         offline_->solved = flag_success;

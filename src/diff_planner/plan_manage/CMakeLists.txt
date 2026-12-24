@@ -87,3 +87,7 @@ add_dependencies(guide8_shadow ${catkin_EXPORTED_TARGETS})
 add_executable(guide8_offline src/guide8/offline.cpp $<TARGET_OBJECTS:guide8_manager>)
 target_link_libraries(guide8_offline guide8_runtime ${catkin_LIBRARIES})
 add_dependencies(guide8_offline ${catkin_EXPORTED_TARGETS})
+
+add_executable(guide8_field_offline src/guide8/field.cpp $<TARGET_OBJECTS:guide8_manager>)
+target_link_libraries(guide8_field_offline guide8_runtime ${catkin_LIBRARIES})
+add_dependencies(guide8_field_offline ${catkin_EXPORTED_TARGETS})

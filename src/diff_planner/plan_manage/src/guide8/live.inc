@@ -48,7 +48,8 @@
             p125_guided=true;
             const char mode=live_mode();
             if(mode!='A') p125_added=configure(learned_constraints,guide_audit_request_points,world_guide,
-                mode=='B'||mode=='D',mode=='C'||mode=='D');
+                mode=='B'||mode=='D',mode=='C'||mode=='D',.5*std::hypot(mapless_body_x_,mapless_body_y_),
+                .5*mapless_body_z_,mapless_clearance_);
           }
           ploy_traj_opt_->setConstraintPoints(learned_constraints);
           seed = guide_seed.getTraj();

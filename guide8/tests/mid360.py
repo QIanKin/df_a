@@ -65,6 +65,8 @@ def write(path,fault):
             m,o,c=sample(10000000000+i*100000000,i)
             if fault=='wrong_id':m.lidar_id=7
             if fault=='invalid_time':m.timebase+=10000000
+            if fault=='interleaved':m.points[7],m.points[11]=m.points[11],m.points[7]
+            if fault=='large_jump':m.points[10].offset_time=0
             if fault=='unordered':m.points[-1].offset_time=0
             if fault=='bad_count':m.point_num-=1
             if fault=='bad_tags':
@@ -87,7 +89,7 @@ def run(folder):
     model=root/'models/direct.onnx'
     cmd=[str(ws/'devel/lib/diff_planner/guide8_shadow'),'--replay',str(model),'direct',str(bag),
          '/laserMapping/cloud_registered','/laserMapping/odometry','camera_init','body']
-    for fault in ('registered','valid','wrong_id','invalid_time','unordered','bad_count','bad_tags','wrong_frame','missing'):
+    for fault in ('registered','valid','interleaved','large_jump','wrong_id','invalid_time','unordered','bad_count','bad_tags','wrong_frame','missing'):
         write(bag,fault)
         out=folder/fault
         out.mkdir()
@@ -95,17 +97,17 @@ def run(folder):
         proc=subprocess.run(cmd+extra,cwd=out,stderr=subprocess.PIPE)
         stats=json.loads((out/'summary.json').read_text())
         assert stats['flight_authorized'] is False
-        if fault in ('registered','valid'):
+        if fault in ('registered','valid','interleaved'):
             assert proc.returncode==0 and stats['predictions']==3
             rows=list(csv.DictReader((out/'mid360.csv').read_text().splitlines()))
-            assert all(int(r['rays'])==(1200 if fault=='valid' else 0) for r in rows),rows
+            assert all(int(r['rays'])==(1200 if fault in ('valid','interleaved') else 0) for r in rows),rows
             assert len(rows)==3 and all(r["guide_states"]=="U"*8 for r in rows)
             with rosbag.Bag(str(out/'view.bag')) as view:
                 assert set(view.get_type_and_topic_info().topics)=={'/guide8_replay/cloud','/guide8_shadow/markers'}
                 for _,m,_ in view.read_messages(topics=['/guide8_shadow/markers']):
                     lines=m.markers[-1]
                     assert len(m.markers[1].colors)==8
-                    if fault=='valid':
+                    if fault in ('valid','interleaved'):
                         assert lines.points and all(abs(p.x-3)<1e-5 for p in lines.points[1::2])
                     else:assert not lines.points
         else:

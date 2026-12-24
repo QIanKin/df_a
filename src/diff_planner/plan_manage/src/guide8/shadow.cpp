@@ -199,9 +199,15 @@ void testMid360(){
   require(!evidence(V::UnitY(),{far}) && !evidence(-V::UnitX(),{far}));
   require(!evidence(V(2.99,0,0),{far}));
   const auto I=Eigen::Matrix3d::Identity();
-  require(!obstructed(V::Zero(),I,V(.34201,0,0)));
-  require(obstructed(V::Zero(),I,V(.34199,0,0)));
-  require(obstructed(V::Zero(),Eigen::AngleAxisd(M_PI/4,V::UnitZ()).toRotationMatrix(),V(.4,0,0)));
+  for(int axis=0;axis<3;++axis){
+    const double limit=V(.295,.295,.109)[axis];
+    require(!obstructed(V::Zero(),I,V::Unit(axis)*(limit+.00001)));
+    require(obstructed(V::Zero(),I,V::Unit(axis)*(limit-.00001)));
+  }
+  const auto quarter=Eigen::AngleAxisd(M_PI/2,V::UnitZ()).toRotationMatrix();
+  require(!obstructed(V::Zero(),quarter,V(.296,0,0)));
+  require(obstructed(V::Zero(),quarter,V(0,.294,0)));
+  require(obstructed(V::Zero(),Eigen::AngleAxisd(M_PI/4,V::UnitZ()).toRotationMatrix(),V(.40,0,0)));
   Adapter audit;
   require(audit.inspect({}, {V::UnitX()},I).unknown==1);
   require(audit.inspect({V::UnitX()},{V::UnitX()},I).blocked==1);
@@ -209,7 +215,7 @@ void testMid360(){
   require(audit.inspect({}, {V::UnitX()},I).unknown==1);
   require(audit.inspect({}, {V(3,0,0)},I).blocked==1);
   for(int i=0;i<8;i++){
-    V corner=V(1,0,0)+V(i&1?.322:-.322,i&2?.322:-.322,i&4?.08:-.08);
+    V corner=V(1,0,0)+bodyCorner(i);
     audit.rays.push_back({V::Zero(),corner.normalized(),3.});
   }
   require(audit.inspect({}, {V::UnitX()},I).supported==1);
